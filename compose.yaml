@@ -1,0 +1,15 @@
+services:
+  lab:
+    build: .
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+  tests:
+    build: .
+    profiles: [test]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    command: ["python", "-m", "unittest", "-v"]
