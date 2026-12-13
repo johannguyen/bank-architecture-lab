@@ -15,11 +15,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: git apply --index --check -- lean-refactor.patch && git apply --index -- lean-refactor.patch
+      - name: Apply refactor and separate SQL Server migration batches
+        run: |
+          git apply --index --check -- lean-refactor.patch
+          git apply --index -- lean-refactor.patch
+          sed -i "/^ ALTER TABLE dbo.Transfers ADD CONSTRAINT FK_Transfer_From/i END;\nGO\nIF OBJECT_ID('dbo.FK_Transfer_From','F') IS NULL BEGIN" database/schema.sql
+          git add database/schema.sql
       - run: docker compose up --build -d
       - run: node tests/smoke.mjs
       - if: failure()
-        run: docker compose logs --no-color
+        run: docker compose logs --no-color sql-init bank rail web
       - if: always()
         run: docker compose down -v
   land:
@@ -35,6 +40,8 @@ jobs:
         run: |
           git apply --index --check -- lean-refactor.patch
           git apply --index -- lean-refactor.patch
+          sed -i "/^ ALTER TABLE dbo.Transfers ADD CONSTRAINT FK_Transfer_From/i END;\nGO\nIF OBJECT_ID('dbo.FK_Transfer_From','F') IS NULL BEGIN" database/schema.sql
+          git add database/schema.sql
           git rm -- lean-refactor.patch
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
