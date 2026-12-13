@@ -16,13 +16,17 @@ docker compose logs -f bank
 ```
 
 Open [http://localhost:8080](http://localhost:8080) after the containers start.
-Use **Normal settlement**, **Late confirmation**, or **Interbank rejection**.
-The late case hides the rail's settlement report past the modeled deadline.
-A settled transfer can also be returned from the transfer table.
+Create as many named test accounts as you need with distinct, generated numeric
+account numbers and simulated opening balances. Select a sender and recipient,
+then use the separate buttons for **normal**, **rejected**, **late settlement**,
+**lost HTTP response + same-key retry**, **duplicate submission**, or **competing
+transfers**. With competing transfers, two *different* IDs are submitted; choose
+an amount exceeding half the available balance to see one rejected.
+A settled transfer has a separate **Simulate return** button on its row.
 
 ```sh
 # End-to-end test, requires Node 22+ and a fresh demo database:
-node smoke.mjs
+node tests/smoke.mjs
 
 # Stop and retain demo data:
 docker compose down
@@ -32,8 +36,11 @@ docker compose down -v
 ```
 
 The seeded demo accounts are Alice (€500) and Bob (€200). Docker publishes only
-the bank app on loopback. The password in Compose is intentionally a public
-local-demo default; use an empty local environment and never a real credential.
+the web container on loopback; nginx proxies API calls to the private backend.
+The bank and rail use different SQL users scoped to their respective databases.
+Only the bootstrap container uses the administrator login. See `.env.example`
+for local defaults; configure overrides before creating the SQL volume.
+These are lab credentials and trust settings, not production secret handling.
 
 ## Architecture and technology choice
 
@@ -57,22 +64,39 @@ funds checks, holds and postings, so it can enforce their invariants in one
 transaction. The simulated rail owns liquidity and its settlement result. The
 bank cannot include the rail in its SQL transaction, so it stores a durable
 instruction, calls the rail after commit, and reconciles by reference.
-Both processes use the same ASP.NET image with different roles; the bank also
-serves the React build, so the browser needs no CORS or separate web server.
-Both databases share one SQL instance for this lab. Alice and Bob represent
-customer postings on the two bank sides but are modeled in one application
-database; this is not two independently deployed core banks.
+The bank and mock rail use the same ASP.NET image with distinct roles. React
+builds into its own nginx image. Browser requests stay same-origin because
+nginx proxies `/api` to the internal bank service.
+Both databases share one SQL instance for this lab. Test accounts on both bank sides are modeled in one application database; this is not two independently deployed core banks.
 
-| File | Start here for |
-|---|---|
-| `main.jsx` | Account balances, request retry, transfer statuses and ledger |
-| `Program.cs` | The bank and rail HTTP contracts |
-| `SqlStore.cs` | Transaction boundaries and idempotent postings |
-| `PaymentWorker.cs` | Dispatch claims, status lookup, and reconciliation |
-| `schema.sql` | Separate databases, seeded data and constraints |
-| `smoke.mjs` | Real API/DB integration checks through Docker |
+## Where the code lives
+
+```text
+frontend/src/          React shell, shared HTTP client, accounts/transfers/ledger views
+backend/Program.cs     Host configuration, dependency wiring, route registration
+backend/Banking/       Transfer endpoints, balances, journal, outbox, worker
+backend/PaymentRail/    Mock rail endpoints, rail data, HTTP client and message contract
+backend/Data/          Shared SQL connection and transaction mechanics
+database/              SQL bootstrap, roles, schemas, seed records and invariants
+tests/smoke.mjs         Behavior checks against the running Docker stack
+```
+
+Start at `backend/Banking/BankEndpoints.cs` and follow a transfer into
+`BankStore.cs`. Then follow `PaymentWorker.cs` across the HTTP boundary to
+`backend/PaymentRail/RailEndpoints.cs`. On the web side, `App.jsx` owns the
+shared screen state; the account cards, transfer form/table and ledger render it.
+
+Compose remains the single entry point; frontend and backend images build separately. Keep one backend project for
+the lab, use concrete feature modules, and introduce interfaces and separate
+assemblies only when a second implementation or independent build needs them.
 
 ## Flow and failure cases
+
+Test customers are sandbox account records, not login identities. Opening
+balances are demo seed values, not real deposits. Synthetic account numbers
+are not IBANs and can never be sent outside the mock rail. A same-bank test
+transfer still exercises the workflow without moving cash between rail accounts.
+
 
 - **Submit:** A UUID identifies one customer request. In one SQL transaction
   the API reserves funds, creates the pending transfer, and writes the outbox.
@@ -92,7 +116,7 @@ database; this is not two independently deployed core banks.
   implementation of every legal or scheme requirement.
 - **Production gaps:** Identity and access management, provider authentication,
   fraud and sanctions controls, explicit notification, external bank accounts,
-  separate credentials and SQL instances, full accounting/compliance controls,
+  managed secrets and physically separate SQL instances, full accounting/compliance controls,
   and cluster-scale job processing. The lab serializes writes per database to
   make correctness visible. A real bank would use narrower lock scopes and
   independent application identities.
@@ -103,7 +127,7 @@ database; this is not two independently deployed core banks.
 curl -i http://localhost:8080/api/transfers \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: 073d5a28-4bfc-471a-9b22-5929b753f76d' \
-  -d '{"amount":10000,"mode":"normal"}'
+  -d '{"amount":10000,"mode":"normal","fromAccount":100000000001,"toAccount":200000000001}'
 ```
 
 Amounts are integer euro cents. A `202` response means the transfer was
