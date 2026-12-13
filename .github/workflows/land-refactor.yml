@@ -1,0 +1,42 @@
+name: Verify and land banking refactor
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/land-refactor.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: git apply --index --check -- lean-refactor.patch && git apply --index -- lean-refactor.patch
+      - run: docker compose up --build -d
+      - run: node tests/smoke.mjs
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down -v
+  land:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Commit only the verified refactor
+        run: |
+          git apply --index --check -- lean-refactor.patch
+          git apply --index -- lean-refactor.patch
+          git rm -- lean-refactor.patch
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Separate banking UI, backend, and SQL; add test accounts and fault scenarios'
+          git push origin HEAD:refs/heads/main
