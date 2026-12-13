@@ -42,6 +42,17 @@ services:
     environment:
       RailUrl: http://rail:8080
       ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_Local_2026!};Encrypt=True;TrustServerCertificate=True"
+  worker:
+    deploy: {replicas: 2}
+    image: banklab-app:local
+    depends_on:
+      sql-init: {condition: service_completed_successfully}
+      bank: {condition: service_started}
+      rail: {condition: service_started}
+    environment:
+      LabRole: Worker
+      RailUrl: http://rail:8080
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_Local_2026!};Encrypt=True;TrustServerCertificate=True"
   web:
     build: ./frontend
     depends_on:

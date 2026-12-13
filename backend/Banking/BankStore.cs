@@ -2,7 +2,7 @@ using Microsoft.Data.SqlClient;
 
 using static SqlDatabase;
 
-sealed class BankStore(SqlDatabase db)
+public sealed partial class BankStore(SqlDatabase db)
 {
     private const string TransferColumns = """
         SELECT t.Id,t.Amount,t.Mode,t.State,t.Restored,t.CreatedAt,t.Deadline,o.State,t.FromId,t.ToId,a.AccountNumber,b.AccountNumber,a.BankSide,b.BankSide
@@ -36,6 +36,10 @@ sealed class BankStore(SqlDatabase db)
         return (await Query(c,t,AccountColumns+" WHERE Id=@id",ReadAccount,ct,("@id",id))).Single();
     },ct);
 
+    public Task<List<Account>> ListAccounts(long after, int take, CancellationToken ct) => db.Use(c =>
+        Query(c, null, AccountColumns + " WHERE AccountNumber>@after ORDER BY AccountNumber OFFSET 0 ROWS FETCH NEXT @take ROWS ONLY",
+            ReadAccount, ct, ("@after", after), ("@take", take)), ct);
+
     public Task<object> Dashboard(CancellationToken ct) => db.Use<object>(async c => new
     {
         accounts = await Query(c,null,AccountColumns+" ORDER BY AccountNumber",ReadAccount,ct),
@@ -49,6 +53,7 @@ sealed class BankStore(SqlDatabase db)
     public Task<CreateResult> Create(Guid key, TransferRequest request, CancellationToken ct) =>
         db.Write(async (c,t) =>
         {
+            await Lock(c, t, $"request:{key:N}", ct);
             var prior = (await Query(c,t,TransferColumns + " WHERE t.RequestKey=@key",ReadTransfer,ct,("@key",key))).SingleOrDefault();
             if (prior is not null)
                 return prior.Amount==request.Amount && prior.Mode==request.Mode &&
@@ -60,6 +65,7 @@ sealed class BankStore(SqlDatabase db)
             if (accounts.Count!=2) return new CreateResult(Guid.Empty,false,"Choose existing source and recipient accounts.");
             var from=accounts.Single(a=>a.AccountNumber==request.FromAccount);
             var to=accounts.Single(a=>a.AccountNumber==request.ToAccount);
+            await LockPair(c, t, "account:", from.Id, to.Id, ct);
             var reserved = await Execute(c,t,"""
                 UPDATE dbo.Accounts SET Reserved=Reserved+@amount
                 WHERE Id=@fromId AND Posted-Reserved>=@amount
@@ -74,33 +80,15 @@ sealed class BankStore(SqlDatabase db)
             return new CreateResult(id,false);
         },ct);
 
-    public Task<List<Transfer>> Pending(CancellationToken ct) => db.Use(c =>
-        Query(c,null,TransferColumns + " WHERE t.State IN ('Pending','RestoredUnconfirmed','Settled') AND (t.State<>'Settled' OR t.CreatedAt>DATEADD(day,-1,SYSUTCDATETIME())) ORDER BY CASE WHEN t.State='Settled' THEN 1 ELSE 0 END,t.CreatedAt",
-            ReadTransfer,ct), ct);
-
-    public Task<bool> Claim(Guid id, CancellationToken ct) => db.Write(async(c,t) =>
-        await Execute(c,t,"""
-            UPDATE o SET State='Attempted',LeaseUntil=DATEADD(second,4,SYSUTCDATETIME())
-            FROM dbo.Outbox o JOIN dbo.Transfers p ON o.TransferId=p.Id
-            WHERE o.TransferId=@id AND p.State='Pending' AND p.Deadline>SYSUTCDATETIME()
-              AND (o.State='Ready' OR (o.State='Attempted' AND o.LeaseUntil<=SYSUTCDATETIME()))
-            """,ct,("@id",id))==1,ct);
-
-    public Task<int> RestoreExpired(CancellationToken ct) => db.Write((c,t) => Execute(c,t,"""
-        DECLARE @expired TABLE(Id uniqueidentifier, Amount bigint, FromId varchar(16));
-        UPDATE dbo.Transfers SET State='RestoredUnconfirmed',Restored=1
-        OUTPUT inserted.Id,inserted.Amount,inserted.FromId INTO @expired
-        WHERE State='Pending' AND Deadline<=SYSUTCDATETIME();
-        UPDATE a SET Reserved=a.Reserved-e.Total FROM dbo.Accounts a
-        JOIN (SELECT FromId,SUM(Amount) Total FROM @expired GROUP BY FromId) e ON e.FromId=a.Id;
-        UPDATE o SET State='Final' FROM dbo.Outbox o JOIN @expired e ON e.Id=o.TransferId WHERE o.State='Ready';
-        """,ct),ct);
-
     public Task<int> Apply(RailReport report, CancellationToken ct) => db.Write(async(c,t) =>
     {
+        await Lock(c, t, $"transfer:{report.Id:N}", ct);
         var p = (await Query(c,t,TransferColumns + " WHERE t.Id=@id",ReadTransfer,ct,("@id",report.Id))).SingleOrDefault();
         if (p is null || p.Amount!=report.Amount || p.FromBank!=report.FromBank || p.ToBank!=report.ToBank) throw new InvalidOperationException("Unmatched rail report.");
         if (p.State is "Returned" or "Rejected") return 0;
+        if (report.State is not ("Settled" or "Returned" or "Rejected"))
+            throw new InvalidOperationException("Unsupported rail report state.");
+        await LockPair(c, t, "account:", p.FromId, p.ToId, ct);
         var amount = p.Amount;
         var sourceDeposit = $"Deposit:{p.FromAccount}";
         var recipientDeposit = $"Deposit:{p.ToAccount}";

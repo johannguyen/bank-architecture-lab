@@ -105,3 +105,24 @@ IF COL_LENGTH('dbo.Instructions','FromBank') IS NULL
  ALTER TABLE dbo.Instructions ADD FromBank char(1) NOT NULL CONSTRAINT DF_Rail_From DEFAULT 'A',
  ToBank char(1) NOT NULL CONSTRAINT DF_Rail_To DEFAULT 'B';
 GO
+USE BankLab;
+GO
+IF COL_LENGTH('dbo.Outbox','CheckAfter') IS NULL
+ ALTER TABLE dbo.Outbox ADD CheckAfter datetime2 NULL;
+GO
+IF COL_LENGTH('dbo.Outbox','CheckToken') IS NULL BEGIN
+ BEGIN TRANSACTION;
+ ALTER TABLE dbo.Outbox ADD CheckToken uniqueidentifier NULL;
+ ALTER TABLE dbo.Outbox ADD CONSTRAINT DF_Outbox_CheckAfter DEFAULT SYSUTCDATETIME() FOR CheckAfter;
+ UPDATE o SET CheckAfter=SYSUTCDATETIME()
+ FROM dbo.Outbox o JOIN dbo.Transfers p ON p.Id=o.TransferId
+ WHERE p.State='Pending' OR (p.State='RestoredUnconfirmed' AND o.State<>'Final')
+   OR (p.State='Settled' AND p.CreatedAt>DATEADD(day,-1,SYSUTCDATETIME()));
+ COMMIT;
+END;
+GO
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Outbox') AND name='IX_Outbox_Due')
+ CREATE INDEX IX_Outbox_Due ON dbo.Outbox(CheckAfter,TransferId);
+IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Transfers') AND name='IX_Transfers_Deadline')
+ CREATE INDEX IX_Transfers_Deadline ON dbo.Transfers(State,Deadline,Id);
+GO

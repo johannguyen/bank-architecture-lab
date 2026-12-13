@@ -1,5 +1,5 @@
-record RailOrder(long Amount, string Mode, string FromBank, string ToBank);
-record RailReport(Guid Id, long Amount, string State, string FromBank, string ToBank);
+public record RailOrder(long Amount, string Mode, string FromBank, string ToBank);
+public record RailReport(Guid Id, long Amount, string State, string FromBank, string ToBank);
 static class LabScenarios
 {
     public static bool IsValid(long amount, string? mode) =>

@@ -74,3 +74,25 @@ assert.equal((await get('/api/accounts/'+charlie.accountNumber)).available,20000
 assert.equal((await get('/api/accounts/'+dana.accountNumber)).available,5000);
 assert.equal((await dashboard()).journal.filter(x=>x.transferId===retry.id).length,2);
 console.log('PASS: React entry, test account creation, reverse bank route, lost reply retry, idempotency, settlement, return, late confirmation, rejection and competing debits.');
+
+const page = await get('/api/accounts?limit=1');
+assert.equal(page.accounts.length,1);
+assert.equal(page.nextCursor,page.accounts[0].accountNumber);
+const next = await get('/api/accounts?limit=1&after='+page.nextCursor);
+assert(next.accounts[0].accountNumber>page.nextCursor);
+assert.equal((await fetch(base+'/api/accounts?limit=101')).status,400);
+
+// Opposite-direction reservations and settlement must not deadlock or double-post.
+const source = await newAccount('Concurrent source','A',30000);
+const target = await newAccount('Concurrent target','B',30000);
+const opposite = await Promise.all([
+  submit(1000,'normal',randomUUID(),{from:source.accountNumber,to:target.accountNumber}),
+  submit(500,'normal',randomUUID(),{from:target.accountNumber,to:source.accountNumber})
+]);
+assert.deepEqual(opposite.map(x=>x[0]),[202,202]);
+await Promise.all(opposite.map(([,p])=>waitState(p.id,'Settled')));
+assert.equal((await get('/api/accounts/'+source.accountNumber)).available,29500);
+assert.equal((await get('/api/accounts/'+target.accountNumber)).available,30500);
+for (const [,p] of opposite)
+  assert.equal((await dashboard()).journal.filter(x=>x.transferId===p.id).length,2);
+console.log('PASS: paging and exactly-once posting for opposite-direction transfers.');

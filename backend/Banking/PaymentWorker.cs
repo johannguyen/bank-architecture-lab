@@ -1,34 +1,62 @@
-sealed class PaymentWorker(BankStore db, RailClient rail, ILogger<PaymentWorker> log) : BackgroundService
+internal sealed class PaymentWorker(BankStore store, IHttpClientFactory http, ILogger<PaymentWorker> log)
+    : BackgroundService
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    private const int Parallelism = 12;
+
+    protected override Task ExecuteAsync(CancellationToken ct) =>
+        Task.WhenAll(RunLoop(Reconcile, "reconciliation", ct), RunLoop(Restore, "deadline restoration", ct));
+
+    private async Task RunLoop(Func<CancellationToken,Task> run, string name, CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        while (!ct.IsCancellationRequested)
         {
-            try
+            try { await run(ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                await db.RestoreExpired(stoppingToken);
-                foreach(var p in await db.Pending(stoppingToken))
-                {
-                    try
-                    {
-                        var report = await rail.Status(p.Id,stoppingToken);
-                        // The lab rail guarantees deduplication by reference; a real provider contract must be checked.
-                        if (report is null && p.State=="Pending" && await db.Claim(p.Id,stoppingToken))
-                            report = await rail.Send(p,stoppingToken);
-                        if (report is not null && report.State!="Pending" && report.State!=p.State)
-                            await db.Apply(report,stoppingToken);
-                    }
-                    catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-                    {
-                        log.LogWarning(ex,"Could not reconcile transfer {TransferId}; will check again.",p.Id);
-                    }
-                }
+                log.LogWarning(ex, "Payment worker {Loop} tick failed; will retry.", name);
             }
-            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-            {
-                log.LogWarning(ex,"Payment worker tick failed.");
-            }
+            await Task.Delay(TimeSpan.FromMilliseconds(250), ct);
         }
+    }
+
+    private async Task Restore(CancellationToken ct)
+    {
+        var ids = await store.Expired(ct);
+        await Parallel.ForEachAsync(ids, new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct },
+            async (id, token) => { await store.RestoreExpired(id, token); });
+    }
+
+    private async Task Reconcile(CancellationToken ct)
+    {
+        var lease = Guid.NewGuid();
+        var ids = await store.LeaseChecks(lease, Parallelism, ct);
+        if (ids.Count == 0) return;
+        using var rail = new RailClient(http.CreateClient(nameof(RailClient)));
+        await Parallel.ForEachAsync(ids, new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = ct },
+            async (id, token) =>
+            {
+                var failed = false;
+                try
+                {
+                    if (await store.Find(id, token) is not { } transfer) return;
+                    if (transfer.State is "Returned" or "Rejected") return;
+                    var report = await rail.Status(id, token);
+                    // Reuse the same reference. Only this simulated provider guarantees deduplication.
+                    if (report is null && transfer.State == "Pending" && await store.MarkAttempt(id, lease, token))
+                        report = await rail.Send(transfer, token);
+                    if (report is not null && report.State != "Pending" && report.State != transfer.State)
+                        await store.Apply(report, token);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested)
+                {
+                    failed = true;
+                    log.LogWarning(ex, "Could not reconcile transfer {TransferId}; will retry.", id);
+                }
+                finally
+                {
+                    if (!token.IsCancellationRequested) await store.FinishCheck(id, lease, failed, token);
+                    // On shutdown the lease expires naturally. Old owners cannot overwrite newer leases.
+                }
+            });
     }
 }

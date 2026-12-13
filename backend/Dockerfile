@@ -3,7 +3,7 @@ WORKDIR /src
 COPY BankLab.csproj ./
 RUN dotnet restore
 COPY . ./
-RUN dotnet publish --no-restore -c Release -o /output
+RUN dotnet publish --no-restore -warnaserror -c Release -o /output
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app

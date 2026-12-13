@@ -1,7 +1,7 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
 
-sealed class SqlDatabase(string connectionString)
+public sealed class SqlDatabase(string connectionString)
 {
     public async Task<T> Use<T>(Func<SqlConnection, Task<T>> work, CancellationToken ct)
     {
@@ -14,17 +14,26 @@ sealed class SqlDatabase(string connectionString)
         Use(async c =>
         {
             await using var t = (SqlTransaction)await c.BeginTransactionAsync(ct);
-            // One logical lock per database for this two-account lab. Not a production scaling strategy.
-            await Execute(c, t, """
-                DECLARE @result int;
-                EXEC @result = sp_getapplock @Resource='BankingLabWrite', @LockMode='Exclusive',
-                    @LockOwner='Transaction', @LockTimeout=5000;
-                IF @result < 0 THROW 51000, 'Could not acquire the database write lock.', 1;
-                """, ct);
             var result = await work(c,t);
             await t.CommitAsync(ct);
             return result;
         }, ct);
+
+    // Locks are owned by the SQL transaction and coordinate across service replicas.
+    public static Task<int> Lock(SqlConnection c, SqlTransaction t, string resource, CancellationToken ct) =>
+        Execute(c, t, """
+            DECLARE @result int;
+            EXEC @result = sp_getapplock @Resource=@resource, @LockMode='Exclusive',
+                @LockOwner='Transaction', @LockTimeout=3000;
+            IF @result < 0 THROW 51000, 'Could not acquire the resource lock.', 1;
+            """, ct, ("@resource", resource));
+
+    public static async Task LockPair(SqlConnection c, SqlTransaction t, string kind, string a, string b, CancellationToken ct)
+    {
+        if (string.CompareOrdinal(a, b) > 0) (a, b) = (b, a);
+        await Lock(c, t, kind + a, ct);
+        if (a != b) await Lock(c, t, kind + b, ct);
+    }
 
     private static SqlCommand Command(SqlConnection c, SqlTransaction? t, string sql,
         (string Name, object Value)[] parameters)
@@ -32,7 +41,7 @@ sealed class SqlDatabase(string connectionString)
         var cmd = new SqlCommand(sql, c, t);
         foreach (var (name, value) in parameters)
         {
-            if (value is string text) cmd.Parameters.Add(name, name=="@name" ? SqlDbType.NVarChar : SqlDbType.VarChar, Math.Max(1, text.Length)).Value = text;
+            if (value is string text) cmd.Parameters.Add(name, name=="@name" ? SqlDbType.NVarChar : SqlDbType.VarChar, name == "@resource" ? 255 : Math.Max(1, text.Length)).Value = text;
             else cmd.Parameters.AddWithValue(name, value);
         }
         return cmd;

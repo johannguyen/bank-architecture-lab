@@ -2,7 +2,7 @@ using Microsoft.Data.SqlClient;
 
 using static SqlDatabase;
 
-sealed class RailStore(SqlDatabase db)
+public sealed class RailStore(SqlDatabase db)
 {
     private record Instruction(long Amount, string Mode, string Result, DateTime VisibleAfter, bool Returned, string FromBank, string ToBank);
     private static async Task<Instruction?> ReadInstruction(SqlConnection c, SqlTransaction? t, Guid id, CancellationToken ct) =>
@@ -14,12 +14,14 @@ sealed class RailStore(SqlDatabase db)
 
     public Task<RailReport?> SendToRail(Guid id, RailOrder request, CancellationToken ct) => db.Write<RailReport?>(async(c,t) =>
     {
+        await Lock(c, t, $"instruction:{id:N}", ct);
         var row = await ReadInstruction(c,t,id,ct);
         if (row is not null)
             return row.Amount==request.Amount && row.Mode==request.Mode && row.FromBank==request.FromBank && row.ToBank==request.ToBank ? Report(id,row) : null;
         var result = request.Mode=="reject" ? "Rejected" : "Settled";
         if (result=="Settled" && request.FromBank!=request.ToBank)
         {
+            await LockPair(c, t, "liquidity:", request.FromBank, request.ToBank, ct);
             var debited = await Execute(c,t,
                 "UPDATE dbo.Liquidity SET Balance=Balance-@n WHERE Id=@from AND Balance>=@n",ct,("@n",request.Amount),("@from",request.FromBank));
             if (debited!=1) result="Rejected";
@@ -38,16 +40,23 @@ sealed class RailStore(SqlDatabase db)
 
     public Task<RailReport?> ReturnOnRail(Guid id, CancellationToken ct) => db.Write<RailReport?>(async(c,t) =>
     {
+        await Lock(c, t, $"instruction:{id:N}", ct);
         var row = await ReadInstruction(c,t,id,ct);
         if (row is null || row.Result!="Settled" || row.VisibleAfter>DateTime.UtcNow) return null;
         if (!row.Returned)
-            await Execute(c,t,"""
-              IF @from<>@to BEGIN
-                UPDATE dbo.Liquidity SET Balance=Balance+@n WHERE Id=@from;
-                UPDATE dbo.Liquidity SET Balance=Balance-@n WHERE Id=@to;
-              END;
-              UPDATE dbo.Instructions SET Returned=1 WHERE Id=@id;
-              """,ct,("@n",row.Amount),("@id",id),("@from",row.FromBank),("@to",row.ToBank));
+        {
+            if (row.FromBank != row.ToBank)
+            {
+                await LockPair(c, t, "liquidity:", row.FromBank, row.ToBank, ct);
+                var debited = await Execute(c, t,
+                    "UPDATE dbo.Liquidity SET Balance=Balance-@n WHERE Id=@to AND Balance>=@n",
+                    ct, ("@n", row.Amount), ("@to", row.ToBank));
+                if (debited != 1) return null;
+                await Execute(c, t, "UPDATE dbo.Liquidity SET Balance=Balance+@n WHERE Id=@from",
+                    ct, ("@n", row.Amount), ("@from", row.FromBank));
+            }
+            await Execute(c,t,"UPDATE dbo.Instructions SET Returned=1 WHERE Id=@id",ct,("@id",id));
+        }
         return new RailReport(id,row.Amount,"Returned",row.FromBank,row.ToBank);
     },ct);
 }

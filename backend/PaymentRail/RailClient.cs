@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 
-sealed class RailClient(HttpClient http)
+public sealed class RailClient(HttpClient http) : IDisposable
 {
     public Task<RailReport?> Status(Guid id, CancellationToken ct) =>
         Call(HttpMethod.Get,$"/instructions/{id}",null,ct);
@@ -11,6 +11,8 @@ sealed class RailClient(HttpClient http)
 
     public Task<RailReport?> RequestReturn(Guid id, CancellationToken ct) =>
         Call(HttpMethod.Post,$"/instructions/{id}/return",null,ct);
+
+    public void Dispose() => http.Dispose();
 
     private async Task<RailReport?> Call(HttpMethod method, string url, object? body, CancellationToken ct)
     {

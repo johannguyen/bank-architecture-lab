@@ -45,50 +45,53 @@ These are lab credentials and trust settings, not production secret handling.
 ## Architecture and technology choice
 
 ```text
-Browser (React) ── HTTP /api ─► ASP.NET Core bank app
-                                   ├── payment endpoints
-                                   ├── dispatch + reconciliation worker
-                                   └── SQL Server / BankLab
-                                       ├── accounts + reservations
-                                       ├── transfers + outbox
-                                       └── balanced journal entries
-                                           
-                  Worker ── HTTP /instructions ─► ASP.NET Core mock rail
-                                                       └── SQL Server / RailLab
-                                                           ├── bank liquidity
-                                                           └── instruction status
+Browser (React) ── HTTP /api ─► ASP.NET Core bank API ───► BankLab
+                                                         ▲
+                                 ASP.NET Core worker(s) ─┘
+                                           │
+                                           └─ HTTP ─► ASP.NET Core rail API ─► RailLab
 ```
 
-**Why two deployable services, not a microservice per table?** The bank owns
-funds checks, holds and postings, so it can enforce their invariants in one
-transaction. The simulated rail owns liquidity and its settlement result. The
-bank cannot include the rail in its SQL transaction, so it stores a durable
-instruction, calls the rail after commit, and reconciles by reference.
-The bank and mock rail use the same ASP.NET image with distinct roles. React
-builds into its own nginx image. Browser requests stay same-origin because
-nginx proxies `/api` to the internal bank service.
-Both databases share one SQL instance for this lab. Test accounts on both bank sides are modeled in one application database; this is not two independently deployed core banks.
+Bank authorizations, holds, and ledger changes stay in a single SQL transaction. External calls run
+outside the transaction and use stable references. The API, worker, and simulated rail use the same
+image with different runtime roles; each role registers only its own routes. Workers can be scaled
+independently, e.g. `docker compose up -d --scale worker=2`. CI runs the Docker test with two workers.
+The rail and the bank have separate databases and service credentials, on one local SQL Server instance.
 
-## Where the code lives
+| Code | Responsibility |
+| --- | --- |
+| `backend/Banking/BankController.cs` | Bank API, validation and HTTP responses |
+| `backend/Banking/BankStore.cs` | Transactional holds, transfer state, journal |
+| `backend/Banking/BankWorkQueue.cs` | Bounded SQL leases, deadlines and retry scheduling |
+| `backend/Banking/PaymentWorker.cs` | Parallel dispatch and reconciliation |
+| `backend/PaymentRail/RailController.cs` | Simulator API, isolated from bank routes |
+| `backend/PaymentRail/RailStore.cs` | Idempotent rail instructions and liquidity |
+| `backend/Hosting/` and `backend/Data/` | Health probes, error handling, role composition helpers and SQL primitives |
+| `frontend/`, `database/`, `tests/` | React UI, schema migrations and Docker smoke tests |
 
-```text
-frontend/src/          React shell, shared HTTP client, accounts/transfers/ledger views
-backend/Program.cs     Host configuration, dependency wiring, route registration
-backend/Banking/       Transfer endpoints, balances, journal, outbox, worker
-backend/PaymentRail/    Mock rail endpoints, rail data, HTTP client and message contract
-backend/Data/          Shared SQL connection and transaction mechanics
-database/              SQL bootstrap, roles, schemas, seed records and invariants
-tests/smoke.mjs         Behavior checks against the running Docker stack
-```
+The API provides `/health/live` and `/health/ready`; unexpected errors use Problem Details without
+returning SQL exception details. Account list integrations can use `GET /api/accounts?after=0&limit=50`
+with the returned `nextCursor`. The current learning UI still uses the aggregate dashboard endpoint.
+The schema migration keeps existing demo data. Recreate the service containers when upgrading; do not
+run the old and new implementations against one database simultaneously during the lock/lease transition.
 
-Start at `backend/Banking/BankEndpoints.cs` and follow a transfer into
-`BankStore.cs`. Then follow `PaymentWorker.cs` across the HTTP boundary to
-`backend/PaymentRail/RailEndpoints.cs`. On the web side, `App.jsx` owns the
-shared screen state; the account cards, transfer form/table and ledger render it.
+### Concurrency and worker recovery
 
-Compose remains the single entry point; frontend and backend images build separately. Keep one backend project for
-the lab, use concrete feature modules, and introduce interfaces and separate
-assemblies only when a second implementation or independent build needs them.
+- **Bank:** lock by idempotency key before creating a transfer, by transfer ID for reconciliation,
+  and by account ID (in stable order) before affecting balances. Unrelated accounts no longer
+  contend on one database-wide application lock. The guarded debit and journal constraints remain
+  the final correctness checks.
+- **Rail:** lock by instruction reference for retries and in stable order for liquidity changes.
+  The two simulated liquidity accounts are deliberately shared hot rows. Rail returns are rejected
+  without changing accounting if the returning side has insufficient liquidity.
+- **Worker:** a bounded SQL claim advances each due item's lease, allowing other replicas to skip it.
+  Completion is conditional on the lease token. Work recovers after lease expiry; the provider
+  reference and local transaction protect accounting even when a call is repeated.
+  Deadline restoration is a separate loop so a slow rail call does not block it.
+- **Limits:** no real bank connections, money, identity, regulatory controls, or production secrets.
+  The dashboard is still a lab read model, and the rail is polled on a bounded schedule for returns
+  to demonstrate reconciliation. A production integration would need durable provider events or
+  reconciliation files, rate and capacity testing, monitoring, HA, and authenticated service boundaries.
 
 ## Flow and failure cases
 
@@ -114,7 +117,6 @@ transfer still exercises the workflow without moving cash between rail accounts.
   ordinary simulated returns credit Alice and debit Bob.
   This is an instructional policy and a polling approximation, not an
   implementation of every legal or scheme requirement.
-- **Production gaps:** Identity and access management, provider authentication,
   fraud and sanctions controls, explicit notification, external bank accounts,
   managed secrets and physically separate SQL instances, full accounting/compliance controls,
   and cluster-scale job processing. The lab serializes writes per database to
