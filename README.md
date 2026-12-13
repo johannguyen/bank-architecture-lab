@@ -1,103 +1,111 @@
 # Bank Architecture Lab
 
-A runnable **architecture workshop**, not a core banking platform or a TIPS integration.
-No money moves. Python 3.10+ and SQLite only; no packages, credentials or network needed.
+A full-stack learning application: **React**, **ASP.NET Core 10**, **SQL Server**,
+and a separate simulated payment-rail service. No real money moves. It is not
+registered or certified for any payment scheme.
+
+## Run locally
+
+Requires Docker with Compose v2. SQL Server’s Linux image targets x86-64.
+On Apple Silicon, the SQL container requests amd64 emulation; if your Docker
+setup cannot run it, use an x86-64 machine.
 
 ```sh
-python3 lab.py
-python3 -m unittest -v
+docker compose up --build -d
+docker compose logs -f bank
 ```
 
-## Run with Docker
-
-From the repository root, using Docker with the Compose v2 plugin:
+Open [http://localhost:8080](http://localhost:8080) after the containers start.
+Use **Normal settlement**, **Late confirmation**, or **Interbank rejection**.
+The late case hides the rail's settlement report past the modeled deadline.
+A settled transfer can also be returned from the transfer table.
 
 ```sh
-docker compose run --build --rm lab
-docker compose run --build --rm tests
+# End-to-end test, requires Node 22+ and a fresh demo database:
+node smoke.mjs
+
+# Stop and retain demo data:
+docker compose down
+
+# Reset only this lab's data, including all its transactions:
+docker compose down -v
 ```
 
-The lab and tests run as an unprivileged user without network access. The three
-SQLite stores live in temporary space for each run. There is no live API or bank
-connection. Compose runs the simulator to completion and exits.
+The seeded demo accounts are Alice (€500) and Bob (€200). Docker publishes only
+the bank app on loopback. The password in Compose is intentionally a public
+local-demo default; use an empty local environment and never a real credential.
 
-Everything uses integer cents. Alice starts with €500 at Bank A and sends €100
-to Bob, who has €200 at Bank B. The script runs twice: normal delivery, and
-settlement with a lost confirmation and late reconciliation.
-
-## The architecture decision
+## Architecture and technology choice
 
 ```text
-        submit / read status
-Customer ───────────────► Bank A payments module
-                          │ A's SQL transaction
-                          ▼
-                Accounts + transfers + outbox + journal (A.db)
-                          │ dispatch mapped instruction
-                          ▼
-                     Payment rail (Rail.db)
-                      │             │
-               A's status      B's confirmation
-                      ▼             ▼
-               Bank A books    Bank B books (B.db)
+Browser (React) ── HTTP /api ─► ASP.NET Core bank app
+                                   ├── payment endpoints
+                                   ├── dispatch + reconciliation worker
+                                   └── SQL Server / BankLab
+                                       ├── accounts + reservations
+                                       ├── transfers + outbox
+                                       └── balanced journal entries
+                                           
+                  Worker ── HTTP /instructions ─► ASP.NET Core mock rail
+                                                       └── SQL Server / RailLab
+                                                           ├── bank liquidity
+                                                           └── instruction status
 ```
 
-**Inside either bank:** Keep money invariants in one relational transaction
-boundary at first. The reserve, pending payment and instruction are committed
-together; a final posting and its balance update are also atomic. The ledger
-entries are financial records; the balance is a transactional read model, and
-the outbox is work to do, not evidence that the payment was sent. Splitting
-balances and ledger into unrelated microservices would require cross-service
-recovery for ordinary writes. If a bank already has a separate core ledger,
-its posting API should own atomic posting and idempotency; the payments
-orchestrator won't get a shared database transaction for free.
+**Why two deployable services, not a microservice per table?** The bank owns
+funds checks, holds and postings, so it can enforce their invariants in one
+transaction. The simulated rail owns liquidity and its settlement result. The
+bank cannot include the rail in its SQL transaction, so it stores a durable
+instruction, calls the rail after commit, and reconciles by reference.
+Both processes use the same ASP.NET image with different roles; the bank also
+serves the React build, so the browser needs no CORS or separate web server.
+Both databases share one SQL instance for this lab. Alice and Bob represent
+customer postings on the two bank sides but are modeled in one application
+database; this is not two independently deployed core banks.
 
-**Between banks:** Separate ownership implies separate stores. The sender
-cannot write the recipient's account. Use a stable reference, independent
-local transactions, duplicate protection, and reconciliation. The rail owns
-its settlement records; each bank owns its own customer balances. A broker can
-help with delivery and scale, not make all three commits atomic.
+| File | Start here for |
+|---|---|
+| `main.jsx` | Account balances, request retry, transfer statuses and ledger |
+| `Program.cs` | The bank and rail HTTP contracts |
+| `SqlStore.cs` | Transaction boundaries and idempotent postings |
+| `PaymentWorker.cs` | Dispatch claims, status lookup, and reconciliation |
+| `schema.sql` | Separate databases, seeded data and constraints |
+| `smoke.mjs` | Real API/DB integration checks through Docker |
 
-**Production shape:** Digital channels, authorization and risk checks,
-payments orchestration, core ledger/balance service, scheme adapter, and
-reconciliation/operations are useful component boundaries. Extract separate
-deployments only for a clear ownership, isolation, or scale need. On .NET:
-ASP.NET Core endpoints call the payment application module; a hosted worker
-drains the outbox; another consumes reports; SQL Server owns local
-transactions. SQLite deliberately serializes writers in this lab; the
-design isn't evidence of SQL Server locking or throughput behavior.
+## Flow and failure cases
 
-## Read the code in this order
+- **Submit:** A UUID identifies one customer request. In one SQL transaction
+  the API reserves funds, creates the pending transfer, and writes the outbox.
+  An identical retry returns the original ID. Changed payload under that UUID is rejected.
+- **Dispatch:** The worker claims the outbox and sends outside the SQL
+  transaction. The mock rail guarantees deduplication by reference, allowing
+  a reclaimed job to use the same ID; don't assume that about other providers.
+- **Settle:** The worker looks up the rail status. A normal settlement consumes
+  the hold, posts a balanced journal and updates the balances in one transaction.
+  A database uniqueness constraint also protects against repeated posting.
+- **Reject:** Release the hold without a settlement posting.
+- **Late confirmation:** Restore access to the funds after the modeled deadline.
+  If confirmed afterwards, record the settlement in a review account rather
+  than silently re-debiting Alice. A late refund reverses the review posting;
+  ordinary simulated returns credit Alice and debit Bob.
+  This is an instructional policy and a polling approximation, not an
+  implementation of every legal or scheme requirement.
+- **Production gaps:** Identity and access management, provider authentication,
+  fraud and sanctions controls, explicit notification, external bank accounts,
+  separate credentials and SQL instances, full accounting/compliance controls,
+  and cluster-scale job processing. The lab serializes writes per database to
+  make correctness visible. A real bank would use narrower lock scopes and
+  independent application identities.
 
-1. **bank.py: initiate** — verify the idempotency key and payload, reserve
-   available funds with a conditional update, and commit transfer + outbox.
-2. **lab.py: dispatch** — claim the outbox before calling the external rail;
-   there is no bank SQL transaction open during the call.
-3. **rail.py: send** — move liquidity between A and B on the rail's own
-   ledger and deduplicate by network reference.
-4. **bank.py: settle_outgoing and credit_incoming** — consume a normal hold
-   and post balanced ledger entries separately on each side.
-5. **lab.py: reconcile** — replay an authoritative settlement without
-   posting twice. “Not found” is not treated as failure or permission to send.
+## HTTP example
 
-## Read the output
+```sh
+curl -i http://localhost:8080/api/transfers \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: 073d5a28-4bfc-471a-9b22-5929b753f76d' \
+  -d '{"amount":10000,"mode":"normal"}'
+```
 
-- Normal: A available 50000 → 40000 → 40000; B posted 20000 → 30000.
-- Lost confirmation: A available 50000 → 40000 → 50000 at the modeled
-  deadline; B is credited once. If reconciliation confirms actual settlement,
-  the simulator records A's cash movement against a review account instead of
-  automatically re-debiting Alice. Real customer notification and follow-up
-  accounting rules are outside this lab.
-- The 10-second restoration branch uses simulated time and models one feature
-  of the euro instant-payment rules. The rail simplifies validation and
-  beneficiary acceptance; it does not implement TIPS messages or certification.
-
-## What this intentionally does not implement
-
-Actual authentication, fraud controls, operating limits, interest/fees/FX,
-separate deployable processes, authenticated scheme messages, national
-regulatory controls, live connectivity, production leases/retry policies, or
-a complete return/dispute/accounting process. The claim is persisted; if a
-worker dies after claiming but before sending, this lab conservatively does
-not blindly resend an ambiguous attempt. A production adapter must resolve
-that case by scheme-defined deduplication and recovery rules before resending.
+Amounts are integer euro cents. A `202` response means the transfer was
+queued locally, not that the rail settled it. Follow the `Location` header
+or use the dashboard.

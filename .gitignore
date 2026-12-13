@@ -1,3 +1,6 @@
-__pycache__/
-*.pyc
-*.sqlite*
+node_modules/
+dist/
+bin/
+obj/
+.env
+*.user

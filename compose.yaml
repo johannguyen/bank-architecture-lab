@@ -1,15 +1,45 @@
+name: bank-architecture-lab
 services:
-  lab:
+  sql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: "${BANK_SQL_PASSWORD:-BankLab_Local_2026!}"
+    volumes: [bank-data:/var/opt/mssql]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b >/dev/null"]
+      interval: 3s
+      timeout: 5s
+      retries: 45
+      start_period: 20s
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    depends_on:
+      sql: {condition: service_healthy}
+    environment:
+      SQLCMDPASSWORD: "${BANK_SQL_PASSWORD:-BankLab_Local_2026!}"
+    volumes: ["./schema.sql:/schema.sql:ro"]
+    entrypoint: ["/opt/mssql-tools18/bin/sqlcmd","-S","sql","-U","sa","-C","-b","-i","/schema.sql"]
+  rail:
+    image: banklab-app:local
     build: .
-    network_mode: none
-    read_only: true
-    tmpfs:
-      - /tmp:mode=1777
-  tests:
+    depends_on:
+      sql-init: {condition: service_completed_successfully}
+    environment:
+      LabRole: Rail
+      ConnectionStrings__Lab: "Server=sql;Database=RailLab;User ID=sa;Password=${BANK_SQL_PASSWORD:-BankLab_Local_2026!};Encrypt=True;TrustServerCertificate=True"
+  bank:
+    image: banklab-app:local
     build: .
-    profiles: [test]
-    network_mode: none
-    read_only: true
-    tmpfs:
-      - /tmp:mode=1777
-    command: ["python", "-m", "unittest", "-v"]
+    depends_on:
+      sql-init: {condition: service_completed_successfully}
+      rail: {condition: service_started}
+    environment:
+      RailUrl: http://rail:8080
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=sa;Password=${BANK_SQL_PASSWORD:-BankLab_Local_2026!};Encrypt=True;TrustServerCertificate=True"
+    ports: ["127.0.0.1:8080:8080"]
+volumes:
+  bank-data:
