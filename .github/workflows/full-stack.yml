@@ -11,6 +11,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: node --test tests/local-demo-password.test.mjs
       - run: docker compose config --quiet
       - run: docker compose -f compose.yaml -f compose.shared-identity.yaml config --quiet
       - run: npm --prefix frontend ci
