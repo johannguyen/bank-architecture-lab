@@ -7,7 +7,7 @@ const desired = JSON.parse(readFileSync(process.argv[2] || '/realm/banking-lab-r
 const realm = 'banking-lab';
 if (desired.realm !== realm) throw new Error('Wrong realm for Bank Developer migration.');
 const developerNames = new Set(['developer-demo','merchant-operator']);
-const portalRoles = ['developer','merchant-operator'];
+const portalRoles = ['developer','merchant-operator','simulation-admin'];
 const provisionerId = 'merchant-provisioner';
 const renderedPortal = desired.users.filter(user => developerNames.has(user.username));
 if (renderedPortal.length !== 2) throw new Error('Incomplete Developer migration manifest.');
@@ -79,12 +79,12 @@ async function ensureRoles(path, roles) {
 
 const [bankApi, bankWeb, management] = await Promise.all(['bank-api','bank-web','realm-management'].map(requiredClient));
 const renderedWeb = desired.clients.find(item => item.clientId === 'bank-web');
-const [customerRole, developerRole, operatorRole, manageClients] = await Promise.all([
+const [customerRole, developerRole, operatorRole, simulationAdminRole, manageClients] = await Promise.all([
   ...['customer',...portalRoles].map(name => role(bankApi.id,name)), role(management.id,'manage-clients'),
 ]);
-await ensureRoles(`/clients/${bankWeb.id}/scope-mappings/clients/${bankApi.id}`, [developerRole,operatorRole]);
+await ensureRoles(`/clients/${bankWeb.id}/scope-mappings/clients/${bankApi.id}`, [developerRole,operatorRole,simulationAdminRole]);
 
-const requiredRedirects = renderedWeb.redirectUris.filter(url => url.endsWith('/developers'));
+const requiredRedirects = renderedWeb.redirectUris.filter(url => url.endsWith('/developers') || url.endsWith('/admin/simulation'));
 const currentWeb = await admin('/clients/' + bankWeb.id);
 const redirects = new Set([...(currentWeb.redirectUris ?? []), ...requiredRedirects]);
 const currentLogout = currentWeb.attributes?.['post.logout.redirect.uris']?.split('##').filter(Boolean) || [];
@@ -95,6 +95,10 @@ if (redirects.size !== currentWeb.redirectUris?.length || logout.size !== curren
     attributes:{...currentWeb.attributes,'post.logout.redirect.uris':[...logout].join('##')},
   }});
 }
+
+const simulationUser = await admin('/users/33333333-3333-4333-8333-333333333333',{allow:[404]});
+if (simulationUser?.username === 'bank-demo')
+  await ensureRoles(`/users/${simulationUser.id}/role-mappings/clients/${bankApi.id}`,[simulationAdminRole]);
 
 for (const user of renderedPortal) {
   const matched = await admin('/users?username='+encodeURIComponent(user.username)+'&exact=true');

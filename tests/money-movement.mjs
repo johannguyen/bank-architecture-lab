@@ -63,7 +63,7 @@ async function approve(intent,pinChecks=false){
 const refundIntent=await intend(250);
 assert.equal((await post(checkout,rust+refundIntent+'/refund',{})).status,409);
 const paid=await approve(refundIntent,true);
-assert.equal((await post(payer,dotnet+'/api/transfers/'+paid.transferId+'/return',{})).status,409,'No direct reversal of hosted transfers.');
+assert.equal((await post(payer,dotnet+'/api/transfers/'+paid.transferId+'/return',{})).status,403,'No direct reversal of hosted transfers.');
 assert.equal((await post(payer,rust+refundIntent+'/refund',{})).status,403);
 const refundKey=randomUUID();
 const refunds=await Promise.all([dotnet,rust].map(origin=>post(checkout,origin+refundIntent+'/refund',{},refundKey)));

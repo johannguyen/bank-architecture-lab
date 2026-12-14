@@ -7,7 +7,11 @@ public sealed partial class BankController : ControllerBase
 {
     [Authorize(Policy = BankAuthentication.Dashboard)]
     [HttpGet("dashboard")]
-    public Task<object> Dashboard([FromServices] BankStore store, CancellationToken ct) => store.Dashboard(User.OwnerKey(), ct);
+    public Task<object> Dashboard([FromServices] BankStore store, CancellationToken ct) => store.Dashboard(User.OwnerKey(), false, ct);
+
+    [Authorize(Policy = BankAuthentication.SimulationAdmin)]
+    [HttpGet("admin/simulation")]
+    public Task<object> Simulation([FromServices] BankStore store, CancellationToken ct) => store.Dashboard(User.OwnerKey(), true, ct);
 
     [Authorize(Policy = BankAuthentication.AccountRead)]
     [HttpGet("accounts")]
@@ -41,11 +45,14 @@ public sealed partial class BankController : ControllerBase
     [Authorize(Policy = BankAuthentication.TransferCreate)]
     [HttpPost("transfers")]
     public async Task<IActionResult> CreateTransfer([FromHeader(Name = "Idempotency-Key")] string? keyHeader,
-        [FromBody] TransferRequest request, [FromServices] BankStore store, CancellationToken ct)
+        [FromBody] TransferRequest request, [FromServices] BankStore store,
+        [FromServices] IAuthorizationService authorization, CancellationToken ct)
     {
         if (!Guid.TryParse(keyHeader, out var key) || key == Guid.Empty || !LabScenarios.IsValid(request.Amount, request.Mode) ||
             request.FromAccount <= 0 || request.ToAccount <= 0 || request.FromAccount == request.ToAccount)
             return BadRequest(new { error = "Supply a UUID idempotency key, an amount in cents, two different test accounts, and a valid scenario." });
+        if ((request.Mode != "normal" || Request.Headers.ContainsKey("X-Lab-Fault")) &&
+            !(await authorization.AuthorizeAsync(User, BankAuthentication.SimulationAdmin)).Succeeded) return Forbid();
         var created = await store.Create(key, request, User.OwnerKey(), ct);
         if (created.Error is not null) return Conflict(new { error = created.Error });
         if (!created.Replayed && Request.Headers["X-Lab-Fault"] == "lose-reply")
@@ -58,7 +65,7 @@ public sealed partial class BankController : ControllerBase
     public async Task<IActionResult> TransferDetails(Guid id, [FromServices] BankStore store, CancellationToken ct) =>
         await store.FindFor(id, User.OwnerKey(), false, ct) is { } transfer ? Ok(transfer) : NotFound();
 
-    [Authorize(Policy = BankAuthentication.TransferReturn)]
+    [Authorize(Policy = BankAuthentication.SimulationAdmin)]
     [HttpPost("transfers/{id:guid}/return")]
     public async Task<IActionResult> ReturnTransfer(Guid id, [FromServices] BankStore store,
         [FromServices] RailClient rail, CancellationToken ct)

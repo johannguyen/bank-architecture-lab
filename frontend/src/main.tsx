@@ -14,6 +14,7 @@ const root=createRoot(mount);
 const paymentKey='bank-oidc-return-payment';
 const initialUrl=new URL(window.location.href);
 const isDeveloper=/^\/developers\/?$/.test(initialUrl.pathname);
+const isSimulation=/^\/admin\/simulation\/?$/.test(initialUrl.pathname);
 const isPaymentPath=initialUrl.pathname==='/approve-payment';
 const oauthResult=initialUrl.searchParams.has('code')||
   new URLSearchParams(initialUrl.hash.slice(1)).has('code');
@@ -55,5 +56,5 @@ initializeAuth().then(authenticated=>{
     root.render(<DeveloperPortal signOut={()=>void logout()}/>);
     return;
   }
-  root.render(<App subject={currentSubject()} signOut={()=>void logout()}/>);
+  root.render(<App simulation={isSimulation} subject={currentSubject()} signOut={()=>void logout()}/>);
 }).catch(()=>showLogin('Could not reach sign-in. Try again.'));

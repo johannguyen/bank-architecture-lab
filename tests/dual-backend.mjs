@@ -78,7 +78,7 @@ assert.equal((await request(rust,path,{...route,amount:1501},key)).status,409);
 const transferPath=path+'/'+a.id;
 for(const origin of [rust,dotnet]){
   assert.equal((await otherFetch(origin+transferPath)).status,404,'Unrelated customer must not see transfer');
-  assert.equal((await otherFetch(origin+transferPath+'/return',{method:'POST'})).status,404);
+  assert.equal((await otherFetch(origin+transferPath+'/return',{method:'POST'})).status,403);
   assert.equal((await serviceFetch(origin+transferPath)).status,404);
   assert.equal((await otherFetch(origin+path,{
     method:'POST',headers:{'content-type':'application/json','idempotency-key':key},
@@ -90,7 +90,7 @@ assert.equal((await read(compare,transferPath)).id,a.id);
 const returns=await Promise.all([rust,dotnet].map(origin=>request(origin,transferPath+'/return')));
 assert.deepEqual(returns.map(r=>r.status),[200,200]);
 assert.equal((await read(dotnet,transferPath)).state,'Returned');
-const ledger=await read(rust,'/api/dashboard');
+const ledger=await read(rust,'/api/admin/simulation');
 assert.equal(ledger.journal.filter(x=>x.transferId===a.id).length,4);
 assert.equal((await read(rust,'/api/accounts/'+source.accountNumber)).available,30000);
 assert.equal((await read(rust,'/api/accounts/'+target.accountNumber)).available,0);
@@ -102,7 +102,7 @@ assert.equal(retry.status,202);
 const transfer=await retry.json();
 assert.equal(transfer.replayed,true);
 await waitFor(async ()=>(await read(rust,path+'/'+transfer.id)).state==='Settled');
-assert.equal((await read(rust,'/api/dashboard')).journal.filter(x=>x.transferId===transfer.id).length,2);
+assert.equal((await read(rust,'/api/admin/simulation')).journal.filter(x=>x.transferId===transfer.id).length,2);
 
 const competing=await Promise.all([rust,dotnet].map(origin=>request(origin,path,{...route,amount:20000},randomUUID())));
 assert.deepEqual(competing.map(r=>r.status).sort(),[202,409]);

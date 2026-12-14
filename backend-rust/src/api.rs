@@ -76,6 +76,7 @@ pub fn router(app: App) -> Router {
         )
         .route("/health/ready", get(ready))
         .route("/api/dashboard", get(dashboard))
+        .route("/api/admin/simulation", get(simulation))
         .route("/api/accounts", get(accounts).post(insert_account))
         .route("/api/accounts/{number}", get(account))
         .route("/api/transfers", post(submit))
@@ -106,7 +107,12 @@ async fn ready(State(app): State<App>) -> Response {
 
 async fn dashboard(State(app): State<App>, caller: Caller) -> Result {
     caller.require("dashboard:read")?;
-    Ok(view(sql::dashboard(&app.db, &caller.owner).await?))
+    Ok(view(sql::dashboard(&app.db, &caller.owner, false).await?))
+}
+
+async fn simulation(State(app): State<App>, caller: Caller) -> Result {
+    caller.require("simulation-admin")?;
+    Ok(view(sql::dashboard(&app.db, &caller.owner, true).await?))
 }
 
 async fn account(State(app): State<App>, caller: Caller, Path(number): Path<i64>) -> Result {
@@ -147,6 +153,9 @@ async fn insert_account(
     Json(mut request): Json<NewAccount>,
 ) -> Result {
     caller.require("accounts:write")?;
+    if caller.owner.starts_with("user:") {
+        caller.require("simulation-admin")?;
+    }
     request.name = request.name.trim().to_owned();
     if request.name.is_empty()
         || request.name.encode_utf16().count() > 80
@@ -192,6 +201,9 @@ async fn submit(
             "Supply an amount in cents, two different test accounts, and a valid scenario.",
         ));
     }
+    if request.mode != "normal" || headers.contains_key("x-lab-fault") {
+        caller.require("simulation-admin")?;
+    }
     match sql::create(&app.db, key, request, &caller.owner).await? {
         Creation::Conflict(error) => {
             Ok((StatusCode::CONFLICT, Json(json!({"error":error}))).into_response())
@@ -225,7 +237,7 @@ async fn find(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> R
 }
 
 async fn return_transfer(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result {
-    caller.require("transfers:return")?;
+    caller.require("simulation-admin")?;
     let row = sql::find(&app.db, id, &caller.owner, true)
         .await?
         .ok_or_else(missing)?;

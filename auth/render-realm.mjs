@@ -22,7 +22,7 @@ for (const value of configuredOrigins) {
   origins.add(url.origin);
 }
 const webOrigins = [...origins];
-const webRedirects = webOrigins.flatMap(origin => [origin + '/', origin + '/approve-payment', origin + '/developers']);
+const webRedirects = webOrigins.flatMap(origin => [origin + '/', origin + '/approve-payment', origin + '/developers', origin + '/admin/simulation']);
 const values = {
   BANK_COMPARE_PORT: ports[0], BANK_DOTNET_PORT: ports[1], BANK_RUST_PORT: ports[2],
   BANK_DEMO_PASSWORD: secret('BANK_DEMO_PASSWORD'), BANK_OTHER_PASSWORD: secret('BANK_OTHER_PASSWORD'),
@@ -35,7 +35,7 @@ const expand = value => typeof value === 'string' ? value.replace(/\$\{([A-Z_]+)
   ? Object.fromEntries(Object.entries(value).map(([key,v]) => [key,expand(v)])) : value;
 const base = expand(JSON.parse(readFileSync(new URL('./bank-lab-realm.json', import.meta.url), 'utf8')));
 const api = 'bank-api';
-const portalRoles = ['developer','merchant-operator'];
+const portalRoles = ['developer','merchant-operator','simulation-admin'];
 const management = 'realm-management';
 const provisionerId = 'merchant-provisioner';
 const provisionerSecret = secret('BANK_MERCHANT_PROVISIONER_SECRET');
@@ -111,7 +111,7 @@ const final = {
     })),
   ],
   users: [
-    ...base.users.map(user => user.username === 'bank-demo' ? {...user,id:'33333333-3333-4333-8333-333333333333'}
+    ...base.users.map(user => user.username === 'bank-demo' ? {...user,id:'33333333-3333-4333-8333-333333333333',clientRoles:{[api]:['customer','simulation-admin']}}
       : user.username === 'bank-other' ? {...user,id:'44444444-4444-4444-8444-444444444444'} : user),
     ...users,
     {username:'service-account-'+provisionerId,enabled:true,serviceAccountClientId:provisionerId,

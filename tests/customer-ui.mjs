@@ -30,10 +30,8 @@ try {
   assert.equal((await submitted).status(),202);
   await page.getByText(/Transfer queued/).waitFor();
   assert.equal(writes,1);
-  await page.getByRole('button',{name:'Simulation',exact:true}).click();
-  await page.getByRole('button',{name:'Simulate rejection',exact:true}).waitFor();
   assert.equal(await page.getByRole('heading',{name:'Double-entry journal',exact:true}).count(),0);
-  await page.getByRole('button',{name:'Overview',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Simulation',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Simulate rejection',exact:true}).count(),0);
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Mobile layout overflows.');
@@ -44,6 +42,33 @@ try {
   await page.getByRole('button',{name:'New transfer',exact:true}).click();
   await page.keyboard.press('Escape');
   await page.getByRole('dialog').waitFor({state:'hidden'});
+  const admin=await browser.newPage();
+  const simulation=origin+'/admin/simulation';
+  await admin.goto(simulation);
+  await admin.getByRole('button',{name:'Sign in',exact:true}).click();
+  await admin.locator('#username').fill('bank-demo');
+  await admin.locator('#password').fill(process.env.BANK_DEMO_PASSWORD);
+  await admin.locator('#kc-login').click();
+  await admin.getByRole('heading',{name:'Double-entry journal',exact:true}).waitFor();
+  await admin.getByRole('button',{name:'Simulate rejection',exact:true}).waitFor();
+  const customer=await browser.newPage();
+  await customer.goto(simulation);
+  await customer.getByRole('button',{name:'Sign in',exact:true}).click();
+  await customer.locator('#username').fill('bank-other');
+  await customer.locator('#password').fill(process.env.BANK_OTHER_PASSWORD);
+  const credentials=customer.waitForResponse(r=>r.url().endsWith('/protocol/openid-connect/token')&&r.request().method()==='POST');
+  await customer.locator('#kc-login').click();
+  const bearer=(await (await credentials).json()).access_token;
+  await customer.getByText('You don’t have access to this page.',{exact:true}).waitFor();
+  assert.equal(await customer.getByRole('heading',{name:'Double-entry journal',exact:true}).count(),0);
+  for(const endpoint of ['http://127.0.0.1:8082','http://127.0.0.1:8083']){
+    const headers={authorization:'Bearer '+bearer};
+    const denied=await fetch(endpoint+'/api/admin/simulation',{headers});
+    assert.equal(denied.status,403);
+    const dashboard=await fetch(endpoint+'/api/dashboard',{headers});
+    assert.equal(dashboard.status,200);
+    assert.equal('journal' in await dashboard.json(),false);
+  }
   console.log('PASS: desktop/mobile bank dashboard, normal transfer review and submission, activity search, separate simulator and keyboard close.');
 } finally {
   await browser.close();

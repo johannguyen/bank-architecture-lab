@@ -3,6 +3,7 @@ import {api,BankError} from './api';
 import {sendTransfer} from './transfers/transferApi';
 import {AccountForm} from './accounts/AccountForm';
 import {TransferForm} from './transfers/TransferForm';
+import {LedgerTable} from './ledger/LedgerTable';
 import {TransferTable} from './transfers/TransferTable';
 import {Activity,AccountOverview,BankIcon,SendDialog,type Dashboard,type Section,type Scenario,type TransferDetails} from './banking/CustomerViews';
 import './banking/customer.css';
@@ -19,11 +20,12 @@ const navigation = [
 ] as const;
 const sameRequest=(a:TransferPayload,b:TransferPayload)=>a.fromAccount===b.fromAccount&&a.toAccount===b.toAccount&&a.amount===b.amount&&a.mode===b.mode;
 
-export function App({subject,signOut}:{subject:string;signOut:()=>void}){
+export function App({subject,signOut,simulation=false}:{subject:string;signOut:()=>void;simulation?:boolean}){
   const retryKey='bank-transfer-retry-v3:'+subject;
   const raceRecoveryKey='bank-race-recovery-v3:'+subject;
   const [dash,setDash]=useState<Dashboard|null>(null), [busy,setBusy]=useState(false), [offline,setOffline]=useState(false);
-  const [view,setView]=useState<Section>('overview');
+  const [view,setView]=useState<Section>(simulation?'lab':'overview');
+  const [denied,setDenied]=useState(false);
   const [sendOpen,setSendOpen]=useState(false);
   const [selected,setSelected]=useState<number>();
   const [action,setAction]=useState(''), [failed,setFailed]=useState('');
@@ -32,13 +34,13 @@ export function App({subject,signOut}:{subject:string;signOut:()=>void}){
     try{pending.current=JSON.parse(sessionStorage.getItem(retryKey)??'null');}catch{pending.current=null;}
     let alive=true,timer:ReturnType<typeof setTimeout>;
     async function refresh(){
-      try{const data=await api('/api/dashboard');if(alive){setDash(data);setOffline(false);}}
-      catch{if(alive)setOffline(true);}
+      try{const data=await api(simulation?'/api/admin/simulation':'/api/dashboard');if(alive){setDash(data);setOffline(false);setDenied(false);}}
+      catch(error){if(alive){setOffline(true);if(simulation&&error instanceof BankError&&error.definite)setDenied(true);}}
       finally{if(alive)timer=setTimeout(refresh,1000);}
     }
     refresh();
     return ()=>{alive=false;clearTimeout(timer);};
-  },[retryKey]);
+  },[retryKey,simulation]);
   function storeAttempt(value:Attempt|null){
     pending.current=value;
     if(value) sessionStorage.setItem(retryKey,JSON.stringify(value));
@@ -109,14 +111,14 @@ export function App({subject,signOut}:{subject:string;signOut:()=>void}){
   return <div className="customer-bank">
     <aside className="bank-sidebar">
       <a className="bank-brand" href="/" aria-label="Bank home"><span className="brand-mark"><BankIcon name="bank"/></span><span>Bank</span></a>
-      <nav aria-label="Bank navigation">
-        {navigation.filter(([id])=>id!=='lab').map(([id,label,icon])=><button type="button" key={id}
+      <nav aria-label={simulation?"Simulation navigation":"Bank navigation"}>
+        {!simulation&&navigation.filter(([id])=>id!=='lab').map(([id,label,icon])=><button type="button" key={id}
           aria-current={view===id?'page':undefined} onClick={()=>go(id)}>
           <BankIcon name={icon}/><span>{label}</span>
         </button>)}
+        {simulation&&<a href="/" className="bank-back-link"><BankIcon name="home"/>Back to Bank</a>}
       </nav>
       <div className="bank-sidebar-footer">
-        <button type="button" aria-current={view==='lab'?'page':undefined} onClick={()=>go('lab')}><BankIcon name="sliders"/>Simulation</button>
         <a href="/developers"><BankIcon name="code"/>Developers</a>
         <button type="button" onClick={signOut}><BankIcon name="logout"/>Sign out</button>
       </div>
@@ -127,7 +129,7 @@ export function App({subject,signOut}:{subject:string;signOut:()=>void}){
         {view!=='lab'&&<button type="button" className="bank-primary" disabled={offline||!accounts.length} onClick={openTransfer}>
           <BankIcon name="send"/>New transfer</button>}
       </header>
-      {offline&&<div role="alert" className="bank-alert">Connection lost. Balances may be out of date.</div>}
+      {offline&&!denied&&<div role="alert" className="bank-alert">Connection lost. Balances may be out of date.</div>}
       {action&&!sendOpen&&<div role="status" className="bank-alert bank-success">{action}</div>}
       {failed&&!sendOpen&&<div role="alert" className="bank-alert">{failed}</div>}
       {view==='overview'&&<>
@@ -140,10 +142,13 @@ export function App({subject,signOut}:{subject:string;signOut:()=>void}){
           select={number=>setSelected(number)} full/>
       </>}
       {view==='activity'&&<Activity dashboard={dash}/>}
-      {view==='lab'&&<div className="bank-simulation">
+      {view==='lab'&&denied&&<div className="bank-surface bank-empty">You don’t have access to this page.</div>}
+      {view==='lab'&&!denied&&!dash&&!offline&&<p role="status">Checking access…</p>}
+      {view==='lab'&&!denied&&dash&&<div className="bank-simulation">
         <AccountForm {...{create,offline,busy}}/>
         <TransferForm accounts={accounts} {...{run,offline,busy}}/>
         <TransferTable {...{dash,offline,sendReturn}}/>
+        <LedgerTable dash={dash}/>
       </div>}
       {sendOpen&&<SendDialog accounts={accounts} source={account?.accountNumber} disabled={offline||busy}
         busy={busy} error={failed} retry={pending.current?.payload.mode==='normal'?pending.current.payload:undefined}

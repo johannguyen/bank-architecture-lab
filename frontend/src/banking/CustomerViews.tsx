@@ -6,7 +6,8 @@ export type Scenario = 'normal'|'late'|'reject'|'retry'|'duplicate'|'race';
 export type TransferDetails = {amount:number;fromAccount:number;toAccount:number};
 type Account = {id:string;name:string;bank:string;accountNumber:number;available:number;posted:number;reserved:number};
 type Movement = TransferDetails & {id:string;state:string;createdAt:string;mode:string;restored:boolean};
-export type Dashboard = {accounts:Account[];transfers:Movement[]};
+type Posting = {transferId:string;kind:string;debit:string;credit:string;amount:number};
+export type Dashboard = {accounts:Account[];transfers:Movement[];journal?:Posting[]};
 
 type IconName='bank'|'home'|'wallet'|'activity'|'sliders'|'code'|'logout'|'send'|'next'|'incoming'|'outgoing'|'close'|'search';
 const icons:Record<IconName,ReactNode>={
