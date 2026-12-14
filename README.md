@@ -319,4 +319,6 @@ node --env-file=.env tests/money-movement.mjs
 
 ## Connect a merchant application
 
+Use the [Bank Developer Portal](docs/developer-portal.md) to submit an application for review and issue its client credentials.
+
 [Register Booking or a new merchant](docs/register-a-merchant.md) explains how Bank issues private credentials, how the merchant configures its own service, and how to verify the receiving account.

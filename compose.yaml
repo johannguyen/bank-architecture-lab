@@ -25,6 +25,9 @@ services:
       BANK_READER_SECRET: "${BANK_READER_SECRET:-}"
       BOOKING_CHECKOUT_SECRET: "${BOOKING_CHECKOUT_SECRET:-}"
       WEBSHOP_CHECKOUT_SECRET: "${WEBSHOP_CHECKOUT_SECRET:-}"
+      BANK_DEVELOPER_PASSWORD: "${BANK_DEVELOPER_PASSWORD:-}"
+      BANK_MERCHANT_OPERATOR_PASSWORD: "${BANK_MERCHANT_OPERATOR_PASSWORD:-}"
+      BANK_MERCHANT_PROVISIONER_SECRET: "${BANK_MERCHANT_PROVISIONER_SECRET:-}"
     volumes:
       - "./auth:/app:ro"
       - "bank-realm:/realm"
@@ -44,6 +47,18 @@ services:
     volumes:
       - "bank-realm:/opt/keycloak/data/import:ro"
       - "bank-keycloak:/opt/keycloak/data"
+  identity-developer-upgrade:
+    image: node:24-alpine
+    networks: [identity]
+    depends_on:
+      identity-init: {condition: service_completed_successfully}
+      keycloak: {condition: service_started}
+    environment:
+      BANK_KEYCLOAK_ADMIN_PASSWORD: "${BANK_KEYCLOAK_ADMIN_PASSWORD:-}"
+    volumes:
+      - "./auth:/app:ro"
+      - "bank-realm:/realm:ro"
+    command: ["node", "/app/upgrade-developer.mjs"]
   sql:
     networks: [ledger]
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -69,6 +84,7 @@ services:
       SQLCMDPASSWORD: "${BANK_SQL_PASSWORD:?Run node scripts/setup-auth.mjs}"
       BANK_APP_PASSWORD: "${BANK_APP_PASSWORD:?Run node scripts/setup-auth.mjs}"
       RAIL_APP_PASSWORD: "${RAIL_APP_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      BANK_MERCHANT_CONTROL_DB_PASSWORD: "${BANK_MERCHANT_CONTROL_DB_PASSWORD:-}"
     volumes: ["./database:/database:ro"]
     entrypoint: ["/bin/sh","/database/init.sh"]
   rail:
@@ -113,9 +129,28 @@ services:
       <<: *bank-auth
       BANK_SQL_CONNECTION: "Server=tcp:sql,1433;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:?Run node scripts/setup-auth.mjs};Encrypt=True;TrustServerCertificate=True"
       BANK_RAIL_URL: http://rail:8080
+  merchant-control:
+    networks: [developer-edge, ledger, identity]
+    image: banklab-app:local
+    build: ./backend
+    depends_on:
+      sql-init: {condition: service_completed_successfully}
+      identity-developer-upgrade: {condition: service_completed_successfully}
+    environment:
+      <<: *bank-auth
+      LabRole: MerchantControl
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_merchant_control;Password=${BANK_MERCHANT_CONTROL_DB_PASSWORD:-};Encrypt=True;TrustServerCertificate=True"
+      MerchantProvisioning__Authority: "${BANK_IDENTITY_BACKCHANNEL_URL:-http://keycloak:8080}"
+      MerchantProvisioning__Realm: banking-lab
+      MerchantProvisioning__ClientId: merchant-provisioner
+      MerchantProvisioning__ClientSecret: "${BANK_MERCHANT_PROVISIONER_SECRET:-}"
+      MerchantProvisioning__AllowInsecureHttp: "${BANK_MERCHANT_ALLOW_INSECURE_HTTP:-true}"
+      MerchantProvisioning__PublicApiUrl: "${BANK_PUBLIC_API_URL:-http://localhost:${BANK_COMPARE_PORT:-8081}}"
+      MerchantProvisioning__PublicTokenEndpoint: "${BANK_PUBLIC_IDENTITY_URL:-http://localhost:${BANK_KEYCLOAK_PORT:-8191}}/realms/banking-lab/protocol/openid-connect/token"
   web:
     networks:
       api: {}
+      developer-edge: {}
     build: ./frontend
     environment:
       BANK_PUBLIC_IDENTITY_URL: "${BANK_PUBLIC_IDENTITY_URL:-http://localhost:${BANK_KEYCLOAK_PORT:-8191}}"
@@ -133,5 +168,7 @@ volumes:
 networks:
   identity:
   api:
+  developer-edge:
+    internal: true
   ledger:
     internal: true

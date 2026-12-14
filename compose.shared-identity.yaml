@@ -10,6 +10,10 @@ services:
     profiles: [bank-local-identity-unused]
   keycloak:
     profiles: [bank-local-identity-unused]
+  identity-developer-upgrade:
+    profiles: [bank-local-identity-unused]
+  merchant-control:
+    profiles: [bank-local-identity-unused]
   bank:
     environment: *legacy-bank-auth
   bank-rust:

@@ -1,0 +1,64 @@
+.console-links{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.console-links>a{color:#fff;font-weight:650;text-underline-offset:3px}
+.developer-portal{
+  --paper:#fff;--line:#dce1ea;--ink:#15213b;--muted:#4b5a72;--primary:#125746;
+  max-width:1100px;padding:24px clamp(14px,4vw,36px) 48px;
+}
+.portal-nav,.portal-nav nav,.portal-nav>div,.portal-title,.portal-section-head,.portal-actions,.portal-switch{
+  display:flex;align-items:center;gap:12px;
+}
+.portal-nav{
+  min-height:54px;padding-bottom:12px;border-bottom:1px solid var(--line);justify-content:space-between;
+}
+.portal-nav>div{justify-content:flex-end;min-width:0}
+.portal-nav a{color:var(--muted);font-size:.88rem;text-decoration:none;white-space:nowrap}
+.portal-nav a[aria-current]{color:var(--ink);font-weight:750}
+.portal-nav a:hover{text-decoration:underline;text-underline-offset:3px}
+.portal-user{color:var(--muted);font-size:.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.developer-portal button{font-size:.87rem;line-height:1.2}
+.portal-title{margin:28px 0 18px;gap:14px;flex-wrap:wrap}
+.portal-title h1{margin:0;color:var(--ink);font-size:clamp(1.75rem,4vw,2.65rem);letter-spacing:-.03em}
+.portal-title>span,.portal-status{align-self:center;background:#e8edf5;border-radius:20px;padding:3px 8px;color:#37435b;font-size:.73rem;font-weight:700;white-space:nowrap}
+.portal-panel{
+  background:var(--paper);border:1px solid var(--line);border-radius:11px;
+  margin-top:14px;padding:clamp(12px,3vw,23px);box-shadow:0 2px 6px #15213b08;min-width:0;
+}
+.portal-panel h2{color:var(--ink);font-size:1.16rem;margin:0 0 12px}
+.portal-panel h3{color:var(--ink);font-size:1rem;margin:0 0 2px;overflow-wrap:anywhere}
+.portal-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:10px 15px}
+.portal-form>*{width:auto;min-width:0}
+.portal-form>button,.portal-form>.portal-actions{justify-self:start;grid-column:1/-1}
+.portal-form label,.secret-field{font-size:.86rem;color:var(--ink);font-weight:650;min-width:0}
+.portal-form small{font-weight:400;font-size:.75rem}
+.portal-form input,.secret-field textarea{
+  border:1px solid #aeb8c9;width:100%;min-width:0;color:var(--ink);background:#fff;font-size:.91rem;
+}
+.portal-section-head{justify-content:space-between;align-items:start}
+.portal-section-head h2{margin-bottom:0}
+.portal-actions,.portal-switch{flex-wrap:wrap}
+.portal-switch button{min-height:40px;color:var(--ink);background:#e8edf5}
+.portal-switch button[aria-pressed=true]{color:white;background:#225848}
+.portal-apps{padding:0;margin:13px 0 0;list-style:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+.portal-app{min-width:0;border:1px solid var(--line);border-radius:8px;padding:12px}
+.portal-app code,.portal-credentials code{overflow-wrap:anywhere;white-space:normal;color:var(--ink)}
+.developer-portal dl{display:grid;grid-template-columns:minmax(85px,max-content) minmax(0,1fr);margin:10px 0;gap:5px 12px;font-size:.84rem}
+.developer-portal dt{color:var(--muted)}
+.developer-portal dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.portal-app .status-pending{background:#fbefd8;color:#654008}
+.portal-app .status-approved{background:#e0f0e8;color:#274d3f}
+.portal-app .status-rejected{background:#f8e6e5;color:#742923}
+.portal-confirm,.portal-credentials{border-color:#6f9488}
+.portal-error,.portal-notice{margin:10px 0;border-radius:7px;padding:8px 11px;font-size:.87rem;overflow-wrap:anywhere}
+.portal-error{background:#f8e6e5;color:#742923}
+.portal-notice{background:#e0f0e8;color:#274d3f}
+.secret-field{margin:10px 0 8px}
+.secret-field textarea{font: .84rem/1.5 ui-monospace,monospace;resize:vertical;min-height:50px;border-radius:6px;padding:8px;overflow-wrap:anywhere}
+.copy-result{margin-inline-start:6px;color:var(--muted);font-size:.84rem}
+@media(max-width:620px){
+  .portal-nav{gap:6px}.portal-nav nav,.portal-nav>div{gap:8px}.portal-nav a,.portal-user{font-size:.78rem}
+  .portal-apps,.portal-form{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:370px){
+  .portal-nav>div{flex-wrap:wrap;gap:4px}.portal-user{max-width:95px}
+  .portal-panel button{min-height:40px}
+}

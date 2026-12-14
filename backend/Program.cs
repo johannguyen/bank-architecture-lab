@@ -2,8 +2,8 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
 var builder = WebApplication.CreateBuilder(args);
 var role = builder.Configuration["LabRole"] ?? "Bank";
-if (role is not ("Bank" or "Rail" or "Worker"))
-    throw new InvalidOperationException("LabRole must be Bank, Rail, or Worker.");
+if (role is not ("Bank" or "Rail" or "Worker" or "MerchantControl"))
+    throw new InvalidOperationException("LabRole must be Bank, Rail, Worker, or MerchantControl.");
 
 var connection = builder.Configuration.GetConnectionString("Lab")
     ?? throw new InvalidOperationException("Set ConnectionStrings__Lab.");
@@ -17,13 +17,20 @@ builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = 
 builder.Services.AddControllers()
     .ConfigureApplicationPartManager(parts =>
         parts.FeatureProviders.Add(new RoleControllerFeature(role == "Rail" ? typeof(RailController)
-            : role == "Bank" ? typeof(BankController) : typeof(void))));
+            : role == "Bank" ? typeof(BankController)
+            : role == "MerchantControl" ? typeof(MerchantPortalController) : typeof(void))));
 
-if (role == "Bank") builder.Services.AddBankAuthentication(builder.Configuration);
+if (role is "Bank" or "MerchantControl") builder.Services.AddBankAuthentication(builder.Configuration);
 
 if (role == "Rail")
 {
     builder.Services.AddSingleton<RailStore>();
+}
+else if (role == "MerchantControl")
+{
+    builder.Services.AddSingleton<MerchantPortalStore>();
+    builder.Services.AddHttpClient<MerchantProvisioner>(client => client.Timeout = TimeSpan.FromSeconds(5))
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 }
 else
 {
@@ -50,7 +57,13 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions
     Predicate = check => check.Tags.Contains("ready"),
     ResponseWriter = WriteHealth
 });
-if (role == "Bank")
+if (role == "MerchantControl") app.Use(async (context, next) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers.Pragma = "no-cache";
+    await next();
+});
+if (role is "Bank" or "MerchantControl")
 {
     app.UseAuthentication();
     app.UseAuthorization();

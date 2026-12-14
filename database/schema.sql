@@ -363,6 +363,10 @@ IF OBJECT_ID('dbo.PaymentMerchants','U') IS NULL BEGIN
  );
 END;
 GO
+IF COL_LENGTH('dbo.PaymentMerchants','CheckoutEnabled') IS NULL
+ ALTER TABLE dbo.PaymentMerchants ADD CheckoutEnabled bit NOT NULL
+ CONSTRAINT DF_PaymentMerchants_CheckoutEnabled DEFAULT 1;
+GO
 INSERT dbo.PaymentMerchants(ClientId,PayeeId,Label,AllowPayout)
  SELECT d.ClientId,d.PayeeId,d.Label,d.AllowPayout FROM (VALUES
  ('booking-checkout','booking-shop',N'BookingApp',1),
@@ -386,12 +390,12 @@ GO
 -- Operator onboarding only. Do not grant the bank application login EXECUTE on this procedure.
 CREATE OR ALTER PROCEDURE dbo.RegisterPaymentMerchant
  @clientId varchar(max),@payeeAccount bigint,@returnUrl nvarchar(max),
- @allowPayout bit=0,@expectedLabel nvarchar(max)=NULL,@allowLoopbackHttp bit=0
+ @allowPayout bit=0,@expectedLabel nvarchar(max)=NULL,@allowLoopbackHttp bit=0,@suppressResult bit=0
 AS
 BEGIN
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
- IF COALESCE(IS_MEMBER('db_owner'),0)<>1 AND COALESCE(IS_SRVROLEMEMBER('sysadmin'),0)<>1
+ IF USER_NAME()<>N'dbo' AND COALESCE(IS_MEMBER('db_owner'),0)<>1 AND COALESCE(IS_SRVROLEMEMBER('sysadmin'),0)<>1
   THROW 51020,'Merchant registration requires a database administrator.',1;
  IF @allowPayout IS NULL OR @clientId IS NULL OR DATALENGTH(@clientId) NOT BETWEEN 1 AND 128
   OR @clientId COLLATE Latin1_General_100_BIN2 LIKE '%[^a-zA-Z0-9_-]%'
@@ -458,7 +462,7 @@ BEGIN
   IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
   THROW;
  END CATCH;
- SELECT @clientId AS clientId,@payeeAccount AS payeeAccount,@label AS label,
+ IF @suppressResult=0 SELECT @clientId AS clientId,@payeeAccount AS payeeAccount,@label AS label,
   @returnUrl AS returnUrl,COALESCE(@default,@returnUrl) AS defaultReturnUrl,@allowPayout AS allowPayout;
 END;
 GO
@@ -571,6 +575,14 @@ BEGIN
  END;
  BEGIN TRY
   BEGIN TRANSACTION;
+  -- Coordinate with merchant credential revocation; an existing JWT cannot open
+  -- a new intent after disable commits. Existing intents and refunds are unaffected.
+  IF NOT EXISTS(SELECT 1 FROM dbo.PaymentMerchants WITH(HOLDLOCK) WHERE ClientId=@client AND CheckoutEnabled=1)
+  BEGIN
+   COMMIT TRANSACTION;
+   SELECT 403 AS StatusCode,@id AS Id,N'Checkout is disabled for this merchant.' AS Error;
+   RETURN;
+  END;
   SET @lock='intent-request:'+CONVERT(varchar(64),HASHBYTES('SHA2_256',CONCAT(@owner,':',CONVERT(varchar(36),@key))),2);
   EXEC dbo.LockLabResource @lock;
   SELECT @id=Id FROM dbo.PaymentIntents WITH (UPDLOCK) WHERE RequestOwner=@owner AND RequestKey=@key;
