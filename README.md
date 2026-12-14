@@ -238,42 +238,23 @@ Amounts are integer euro cents. A `202` response means the transfer was
 queued locally, not that the rail settled it. Follow the `Location` header
 or use the dashboard.
 
-## Bank-hosted booking checkout
+## Bank-hosted checkout
 
-Booking creates an amount-bound payment intent using the `booking-checkout`
-service client. Only that client can create or poll its intents; it cannot
-debit customer bank accounts directly. The merchant is the seeded **BookingApp** settlement wallet, selected by Bank, not by the caller.
+An independently deployed merchant creates a payment intent with a scoped OAuth service credential. Bank validates the client, selects its registered receiving account, and fixes the approved return URL. The merchant cannot debit the payer or replace the recipient. Each merchant can read and refund only its own payments.
 
-Open `http://localhost:8081/approve-payment?id=<intent-id>` to sign in directly
-to the separate `banking-lab` realm. The Bank page displays the exact payee and
-EUR amount. Choose one of your funded demo accounts, then approve or decline.
-Approval reserves funds and links exactly one simulated transfer and outbox
-record atomically. The Bank page reports the payment result; **Return to Booking**
-opens the fixed `http://localhost:8090/payment-return` address, with no token,
-account number, or editable callback in the URL. Booking polls its own intent
-from its backend. There are no real payments.
+Open `http://localhost:8081/approve-payment?id=<intent-id>` to sign in directly to Bank's separate `banking-lab` realm. Bank displays the payee and amount for the payer to approve or decline. After approval, the merchant confirms settlement by reading the intent through its authenticated backend. The browser returning to the merchant is not proof of payment.
 
-In the shared hub, keep **Bank** customers and the confidential
-`booking-checkout` client in the **banking-lab** realm. The client must have
-only the `bank-api` audience and the `intents:create` / `intents:read` roles.
-Brokered checkout does not require the booking customer's issuer to be trusted
-by either Bank API. Do not copy access tokens into a checkout URL.
+The pre-approved `booking-checkout` sample uses the **BookingApp** wallet and `http://localhost:8090/payment-return`. It can request a payout only to designated host accounts. `webshop-checkout` is a second test client with a separate wallet and callback, not a second application to install. It has no payout permission.
 
-With the Booking checkout's split-realm identity hub running and Bank started,
-run the hosted checkout test with the generated sandbox secrets:
+Run the standalone Bank checkout test against the Bank's own sandbox:
 
 ```sh
 node --env-file=.env tests/hosted-checkout.mjs
 ```
 
-The CI integration job requires the repository variable
-`BOOKING_SHARED_IDENTITY_REF` pinned to a published Booking commit that defines
-the split-realm hub. Without a pin, CI still builds both APIs and the Bank UI.
-
 ## Sandbox balances, PINs, refunds and payouts
 
-The banking-lab Keycloak realm uses the generated `LAB_DEMO_PASSWORD` for the
-seven demo identities. The separate PIN is only for hosted approval after OIDC
+The banking-lab Keycloak realm uses the generated `LAB_DEMO_PASSWORD` for the demo guest and merchant-wallet identities. The separate PIN is only for hosted approval after OIDC
 sign-in, not a way to log in. The default local Compose stack exposes its web
 ports only on loopback. Native Bank APIs disable the demo PIN gate unless
 explicitly enabled with a loopback HTTP issuer and insecure metadata opt-in;
@@ -296,8 +277,7 @@ new *demo* Compose project if you want to inspect a completely fresh setup.
 The `bookingapp` identity can inspect its wallet but cannot debit it via the
 general transfer API.
 
-Only the scoped `booking-checkout` service can request a hosted refund or
-payout. It sends a UUID `Idempotency-Key` to
+A scoped merchant can request a hosted refund for its own settled intent. Only the payout-entitled Booking sample can request the seeded host payouts. The merchant sends a UUID `Idempotency-Key` to
 `POST /api/payment-intents/{id}/refund` (empty JSON body) or
 `POST /api/payment-intents/{id}/payout` (JSON `{"hostAccount":299999999781}`).
 A settled original payment permits exactly one disposition: refund the
