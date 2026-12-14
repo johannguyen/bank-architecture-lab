@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from '../frontend/node_modules/playwright/index.mjs';
 
-const keycloak=process.env.BANK_TEST_KC_URL??`http://127.0.0.1:${process.env.LAB_KEYCLOAK_PORT??'8190'}`;
+const keycloak=process.env.BANK_TEST_KC_URL??`http://127.0.0.1:${process.env.BANK_KEYCLOAK_PORT??process.env.LAB_KEYCLOAK_PORT??'8191'}`;
 const realm='/realms/banking-lab';
 function required(name){
   const value=process.env[name];
-  if(!value) throw new Error('Load the shared identity hub .env: missing '+name);
+  if(!value) throw new Error('Load the Bank lab .env: missing '+name);
   return value;
 }
 

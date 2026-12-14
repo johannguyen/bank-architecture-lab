@@ -193,7 +193,8 @@ BEGIN
   END ELSE BEGIN
    SELECT @a=Id FROM dbo.Accounts WHERE AccountNumber=@from AND OwnerKey=@owner;
    SELECT @b=Id FROM dbo.Accounts WHERE AccountNumber=@to;
-   IF @a='booking-shop' AND @merchantMovement=0 SET @error='BookingApp funds are managed by the hosted settlement workflow.';
+   IF @merchantMovement=0 AND EXISTS(SELECT 1 FROM dbo.PaymentMerchants WHERE PayeeId=@a)
+    SET @error='Merchant funds are managed by the hosted settlement workflow.';
    ELSE IF @a IS NULL OR @b IS NULL OR @a=@b SET @error='Choose a source account you own and an existing recipient.';
    ELSE BEGIN
     SELECT @first=CASE WHEN @a COLLATE Latin1_General_100_BIN2 < @b THEN @a ELSE @b END,
@@ -335,6 +336,150 @@ INSERT dbo.DemoApprovalPins(OwnerKey,Salt,PinDigest)
  SELECT OwnerKey,Salt,HASHBYTES('SHA2_256',CONCAT(CONVERT(varchar(36),Salt),':',Pin)) FROM @seeds;
 GO
 
+-- Only verified service client IDs registered here may use hosted payment APIs.
+IF NOT EXISTS(SELECT 1 FROM dbo.Accounts WHERE Id='webshop-store')
+ INSERT dbo.Accounts(Id,Posted,AccountNumber,CustomerName,BankSide,OwnerKey)
+ VALUES('webshop-store',0,299999999989,N'WebshopDemo','B','user:34000000-0000-4000-8000-000000000001');
+GO
+IF OBJECT_ID('dbo.PaymentMerchants','U') IS NULL BEGIN
+ CREATE TABLE dbo.PaymentMerchants(
+  ClientId varchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+  PayeeId varchar(16) NOT NULL UNIQUE REFERENCES dbo.Accounts(Id),
+  Label nvarchar(80) NOT NULL,
+  AllowPayout bit NOT NULL DEFAULT 0
+ );
+ CREATE TABLE dbo.PaymentMerchantReturns(
+  ClientId varchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.PaymentMerchants(ClientId),
+  ReturnUrl nvarchar(400) COLLATE Latin1_General_100_BIN2 NOT NULL,
+  IsDefault bit NOT NULL,
+  PRIMARY KEY NONCLUSTERED(ClientId,ReturnUrl),
+  CHECK(ReturnUrl LIKE N'https://%' OR ReturnUrl LIKE N'http://localhost:%' OR ReturnUrl LIKE N'http://127.0.0.1:%')
+ );
+ CREATE UNIQUE INDEX IX_Merchant_DefaultReturn ON dbo.PaymentMerchantReturns(ClientId) WHERE IsDefault=1;
+ CREATE TABLE dbo.PaymentMerchantPayoutAccounts(
+  ClientId varchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL REFERENCES dbo.PaymentMerchants(ClientId),
+  AccountId varchar(16) NOT NULL REFERENCES dbo.Accounts(Id),
+  PRIMARY KEY(ClientId,AccountId)
+ );
+END;
+GO
+INSERT dbo.PaymentMerchants(ClientId,PayeeId,Label,AllowPayout)
+ SELECT d.ClientId,d.PayeeId,d.Label,d.AllowPayout FROM (VALUES
+ ('booking-checkout','booking-shop',N'BookingApp',1),
+ ('webshop-checkout','webshop-store',N'WebshopDemo',0)
+ ) d(ClientId,PayeeId,Label,AllowPayout)
+ WHERE NOT EXISTS(SELECT 1 FROM dbo.PaymentMerchants m WHERE m.ClientId=d.ClientId);
+INSERT dbo.PaymentMerchantReturns(ClientId,ReturnUrl,IsDefault)
+ SELECT d.ClientId,d.ReturnUrl,1 FROM (VALUES
+ ('booking-checkout',N'http://localhost:8090/payment-return'),
+ ('webshop-checkout',N'http://localhost:8095/payment-return')
+ ) d(ClientId,ReturnUrl)
+ WHERE NOT EXISTS(SELECT 1 FROM dbo.PaymentMerchantReturns r WHERE r.ClientId=d.ClientId AND r.IsDefault=1);
+INSERT dbo.PaymentMerchantPayoutAccounts(ClientId,AccountId)
+ SELECT 'booking-checkout',a.Id FROM dbo.Accounts a
+ WHERE ((a.Id='demo-host1' AND a.OwnerKey='user:32000000-0000-4000-8000-000000000001') OR
+        (a.Id='demo-host2' AND a.OwnerKey='user:32000000-0000-4000-8000-000000000002') OR
+        (a.Id='demo-host3' AND a.OwnerKey='user:32000000-0000-4000-8000-000000000003'))
+   AND NOT EXISTS(SELECT 1 FROM dbo.PaymentMerchantPayoutAccounts p
+                  WHERE p.ClientId='booking-checkout' AND p.AccountId=a.Id);
+GO
+-- Operator onboarding only. Do not grant the bank application login EXECUTE on this procedure.
+CREATE OR ALTER PROCEDURE dbo.RegisterPaymentMerchant
+ @clientId varchar(max),@payeeAccount bigint,@returnUrl nvarchar(max),
+ @allowPayout bit=0,@expectedLabel nvarchar(max)=NULL,@allowLoopbackHttp bit=0
+AS
+BEGIN
+ SET NOCOUNT ON;
+ SET XACT_ABORT ON;
+ IF COALESCE(IS_MEMBER('db_owner'),0)<>1 AND COALESCE(IS_SRVROLEMEMBER('sysadmin'),0)<>1
+  THROW 51020,'Merchant registration requires a database administrator.',1;
+ IF @allowPayout IS NULL OR @clientId IS NULL OR DATALENGTH(@clientId) NOT BETWEEN 1 AND 128
+  OR @clientId COLLATE Latin1_General_100_BIN2 LIKE '%[^a-zA-Z0-9_-]%'
+  OR DATALENGTH(@clientId)<>DATALENGTH(RTRIM(@clientId))
+  THROW 51021,'Invalid number of characters or client identifier characters.',1;
+ IF @returnUrl IS NULL OR DATALENGTH(@returnUrl) NOT BETWEEN 2 AND 800
+  OR DATALENGTH(@returnUrl)<>DATALENGTH(RTRIM(@returnUrl))
+  OR @returnUrl COLLATE Latin1_General_100_BIN2 LIKE N'%[^a-zA-Z0-9._:/?&=~+%$!(),;*-]%'
+  THROW 51022,'Invalid return URI. Use an absolute ASCII URL with no user information or fragment.',1;
+
+ DECLARE @https bit=CASE WHEN LEFT(@returnUrl,8) COLLATE Latin1_General_100_BIN2=N'https://' THEN 1 ELSE 0 END;
+ IF @https=0 AND (ISNULL(@allowLoopbackHttp,0)<>1 OR LEFT(@returnUrl,7) COLLATE Latin1_General_100_BIN2<>N'http://')
+  THROW 51023,'Merchant return URIs must use HTTPS. Demo HTTP requires explicit loopback opt-in.',1;
+
+ DECLARE @rest nvarchar(400)=SUBSTRING(@returnUrl,IIF(@https=1,9,8),400),
+         @pathAt int,@authority nvarchar(400),@colon int,@host nvarchar(400),@portText nvarchar(400),@port int;
+ SET @pathAt=CHARINDEX('/',@rest);
+ IF @pathAt<2 THROW 51022,'Return URI requires a valid host and absolute path.',1;
+ SET @authority=LEFT(@rest,@pathAt-1);
+ SET @colon=CHARINDEX(':',@authority);
+ SET @host=CASE WHEN @colon>0 THEN LEFT(@authority,@colon-1) ELSE @authority END;
+ IF @host=N'' OR LEN(@host)>253 OR @host COLLATE Latin1_General_100_BIN2 LIKE N'%[^a-zA-Z0-9.-]%'
+   OR @host LIKE N'.%' OR @host LIKE N'%.' OR @host LIKE N'%..%'
+   THROW 51022,'Return URI host is invalid.',1;
+ IF @colon>0 BEGIN
+  SET @portText=SUBSTRING(@authority,@colon+1,400);
+  SET @port=TRY_CONVERT(int,@portText);
+  IF @port IS NULL OR @port NOT BETWEEN 1 AND 65535
+    OR @portText COLLATE Latin1_General_100_BIN2<>CONVERT(nvarchar(5),@port)
+    THROW 51022,'Return URI port is invalid.',1;
+ END;
+ IF @https=0 AND (@host COLLATE Latin1_General_100_BIN2 NOT IN (N'localhost',N'127.0.0.1') OR @colon=0)
+  THROW 51023,'Demo HTTP return URI must be on loopback with an explicit port.',1;
+
+ DECLARE @payee varchar(16),@label nvarchar(80),@existingPayee varchar(16),
+         @existingLabel nvarchar(80),@existingPayout bit,@default nvarchar(400);
+ BEGIN TRY
+  BEGIN TRANSACTION;
+  EXEC dbo.LockLabResource 'merchant-registration';
+  SELECT @payee=Id,@label=CustomerName FROM dbo.Accounts WHERE AccountNumber=@payeeAccount;
+  IF @payee IS NULL THROW 51024,'Create a dedicated Bank merchant account before registration.',1;
+  IF @expectedLabel IS NOT NULL AND (@expectedLabel COLLATE Latin1_General_100_BIN2<>@label
+    OR DATALENGTH(@expectedLabel)<>DATALENGTH(@label))
+   THROW 51025,'Configured label does not match the Bank account name.',1;
+  SELECT @existingPayee=PayeeId,@existingLabel=Label,@existingPayout=AllowPayout
+   FROM dbo.PaymentMerchants WHERE ClientId=@clientId;
+  IF @existingPayee IS NOT NULL AND (@existingPayee<>@payee OR @existingPayout<>@allowPayout OR
+    @existingLabel COLLATE Latin1_General_100_BIN2<>@label OR DATALENGTH(@existingLabel)<>DATALENGTH(@label))
+   THROW 51026,'Existing merchant registration does not match the requested account, label or payout entitlement.',1;
+  IF @existingPayee IS NULL BEGIN
+   IF EXISTS(SELECT 1 FROM dbo.PaymentMerchants WHERE PayeeId=@payee)
+    THROW 51027,'The payee account is already registered to another merchant.',1;
+   INSERT dbo.PaymentMerchants(ClientId,PayeeId,Label,AllowPayout)
+    VALUES(@clientId,@payee,@label,@allowPayout);
+  END;
+  SELECT @default=ReturnUrl FROM dbo.PaymentMerchantReturns WHERE ClientId=@clientId AND IsDefault=1;
+  IF NOT EXISTS(SELECT 1 FROM dbo.PaymentMerchantReturns WHERE ClientId=@clientId
+        AND ReturnUrl=@returnUrl COLLATE Latin1_General_100_BIN2 AND DATALENGTH(ReturnUrl)=DATALENGTH(@returnUrl))
+   INSERT dbo.PaymentMerchantReturns(ClientId,ReturnUrl,IsDefault)
+    VALUES(@clientId,@returnUrl,CASE WHEN @default IS NULL THEN 1 ELSE 0 END);
+  COMMIT TRANSACTION;
+ END TRY
+ BEGIN CATCH
+  IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+  THROW;
+ END CATCH;
+ SELECT @clientId AS clientId,@payeeAccount AS payeeAccount,@label AS label,
+  @returnUrl AS returnUrl,COALESCE(@default,@returnUrl) AS defaultReturnUrl,@allowPayout AS allowPayout;
+END;
+GO
+DENY EXECUTE ON OBJECT::dbo.RegisterPaymentMerchant TO lab_bank;
+DENY INSERT, UPDATE, DELETE ON OBJECT::dbo.PaymentMerchants TO lab_bank;
+DENY INSERT, UPDATE, DELETE ON OBJECT::dbo.PaymentMerchantReturns TO lab_bank;
+DENY INSERT, UPDATE, DELETE ON OBJECT::dbo.PaymentMerchantPayoutAccounts TO lab_bank;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.IsPaymentMerchant @owner varchar(200) AS
+BEGIN
+ SET NOCOUNT ON;
+ SELECT CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.PaymentMerchants
+  WHERE CONCAT('service:',ClientId)=@owner COLLATE Latin1_General_100_BIN2
+    AND DATALENGTH(CONCAT('service:',ClientId))=DATALENGTH(@owner))
+  THEN 1 ELSE 0 END AS bit);
+END;
+GO
+GRANT EXECUTE ON OBJECT::dbo.IsPaymentMerchant TO lab_bank;
+GO
+
 IF OBJECT_ID('dbo.PaymentIntents','U') IS NULL BEGIN
  CREATE TABLE dbo.PaymentIntents(
   Id uniqueidentifier NOT NULL CONSTRAINT PK_PaymentIntents PRIMARY KEY,
@@ -356,22 +501,45 @@ IF OBJECT_ID('dbo.PaymentIntents','U') IS NULL BEGIN
  CREATE UNIQUE INDEX IX_PaymentIntent_Transfer ON dbo.PaymentIntents(TransferId) WHERE TransferId IS NOT NULL;
 END;
 GO
+-- Backfill only the legacy trusted Booking merchant; retain existing transfer/request references.
+IF COL_LENGTH('dbo.PaymentIntents','MerchantClientId') IS NULL
+ ALTER TABLE dbo.PaymentIntents ADD MerchantClientId varchar(128) COLLATE Latin1_General_100_BIN2 NULL,
+  PayeeLabel nvarchar(80) NULL, ReturnUrl nvarchar(400) COLLATE Latin1_General_100_BIN2 NULL;
+GO
+IF COLUMNPROPERTY(OBJECT_ID('dbo.PaymentIntents'),'MerchantClientId','AllowsNull')=1
+BEGIN
+ SET XACT_ABORT ON;
+ BEGIN TRANSACTION;
+ UPDATE i SET MerchantClientId=m.ClientId,PayeeLabel=m.Label,ReturnUrl=r.ReturnUrl
+ FROM dbo.PaymentIntents i JOIN dbo.PaymentMerchants m ON i.PayeeId=m.PayeeId AND i.RequestOwner=CONCAT('service:',m.ClientId)
+ JOIN dbo.PaymentMerchantReturns r ON r.ClientId=m.ClientId AND r.IsDefault=1
+ WHERE i.MerchantClientId IS NULL;
+ IF EXISTS(SELECT 1 FROM dbo.PaymentIntents WHERE MerchantClientId IS NULL OR PayeeLabel IS NULL OR ReturnUrl IS NULL)
+  THROW 51014,'A legacy payment intent has no trusted merchant profile.',1;
+ ALTER TABLE dbo.PaymentIntents ALTER COLUMN MerchantClientId varchar(128) COLLATE Latin1_General_100_BIN2 NOT NULL;
+ ALTER TABLE dbo.PaymentIntents ALTER COLUMN PayeeLabel nvarchar(80) NOT NULL;
+ ALTER TABLE dbo.PaymentIntents ALTER COLUMN ReturnUrl nvarchar(400) COLLATE Latin1_General_100_BIN2 NOT NULL;
+ ALTER TABLE dbo.PaymentIntents ADD CONSTRAINT FK_PaymentIntent_Merchant
+  FOREIGN KEY(MerchantClientId) REFERENCES dbo.PaymentMerchants(ClientId);
+ COMMIT TRANSACTION;
+END;
+GO
 CREATE OR ALTER VIEW dbo.PaymentIntentStatus AS
  SELECT i.Id,i.RequestOwner,i.PayerOwner,i.Declined,i.TransferId,i.BookingReference,
-        i.Amount,i.Currency,i.ExpiresAt,a.CustomerName AS Payee,
+        i.Amount,i.Currency,i.ExpiresAt,i.PayeeLabel AS Payee,i.ReturnUrl,
         CASE WHEN i.Declined=1 THEN 'Rejected'
              WHEN t.State IN ('Settled','Rejected','Returned') THEN t.State
              WHEN i.TransferId IS NOT NULL THEN 'Pending'
              WHEN i.ExpiresAt<=SYSUTCDATETIME() THEN 'Expired'
              ELSE 'AwaitingApproval' END AS Status
- FROM dbo.PaymentIntents i JOIN dbo.Accounts a ON i.PayeeId=a.Id
+ FROM dbo.PaymentIntents i
  LEFT JOIN dbo.Transfers t ON t.Id=i.TransferId;
 GO
 CREATE OR ALTER PROCEDURE dbo.ReadPaymentIntent @id uniqueidentifier,@owner varchar(200),@human bit AS
 BEGIN
  SET NOCOUNT ON;
  DECLARE @json nvarchar(max);
- SET @json=(SELECT Id AS id,Amount AS amount,Currency AS currency,Status AS status,Payee AS payee,
+ SET @json=(SELECT Id AS id,Amount AS amount,Currency AS currency,Status AS status,Payee AS payee,ReturnUrl AS returnUrl,
    BookingReference AS bookingReference,TransferId AS transferId,CONCAT(CONVERT(varchar(33),ExpiresAt,126),'Z') AS expiresAt,
    CAST(CASE WHEN @human=1 AND EXISTS(SELECT 1 FROM dbo.DemoApprovalPins p WHERE p.OwnerKey=@owner) THEN 1 ELSE 0 END AS bit) AS requiresPin
    FROM dbo.PaymentIntentStatus WHERE Id=@id
@@ -381,12 +549,26 @@ BEGIN
 END;
 GO
 CREATE OR ALTER PROCEDURE dbo.CreatePaymentIntent @key uniqueidentifier,@amount bigint,@currency char(3),
- @booking uniqueidentifier,@owner varchar(200) AS
+ @booking uniqueidentifier,@owner varchar(200),@returnUrl nvarchar(max)=NULL AS
 BEGIN
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
- DECLARE @id uniqueidentifier,@state int=201,@lock nvarchar(255);
- IF @owner<>'service:booking-checkout' THROW 51010,'Checkout client not configured.',1;
+ DECLARE @id uniqueidentifier,@state int=201,@lock nvarchar(255),@client varchar(128),
+         @payee varchar(16),@label nvarchar(80),@vetted nvarchar(400),@error nvarchar(160);
+ SELECT @client=ClientId,@payee=PayeeId,@label=Label FROM dbo.PaymentMerchants
+  WHERE CONCAT('service:',ClientId)=@owner COLLATE Latin1_General_100_BIN2
+   AND DATALENGTH(CONCAT('service:',ClientId))=DATALENGTH(@owner);
+ IF @client IS NULL BEGIN
+  SELECT 403 AS StatusCode,@id AS Id,N'Checkout client not registered.' AS Error;
+  RETURN;
+ END;
+ SELECT @vetted=ReturnUrl FROM dbo.PaymentMerchantReturns
+ WHERE ClientId=@client AND ((@returnUrl IS NULL AND IsDefault=1)
+    OR (ReturnUrl=@returnUrl COLLATE Latin1_General_100_BIN2 AND DATALENGTH(ReturnUrl)=DATALENGTH(@returnUrl)));
+ IF @vetted IS NULL BEGIN
+  SELECT 400 AS StatusCode,@id AS Id,N'Return URL is not registered for this merchant.' AS Error;
+  RETURN;
+ END;
  BEGIN TRY
   BEGIN TRANSACTION;
   SET @lock='intent-request:'+CONVERT(varchar(64),HASHBYTES('SHA2_256',CONCAT(@owner,':',CONVERT(varchar(36),@key))),2);
@@ -394,19 +576,24 @@ BEGIN
   SELECT @id=Id FROM dbo.PaymentIntents WITH (UPDLOCK) WHERE RequestOwner=@owner AND RequestKey=@key;
   IF @id IS NULL BEGIN
    SET @id=NEWID();
-   INSERT dbo.PaymentIntents(Id,RequestOwner,RequestKey,BookingReference,Amount,Currency,PayeeId)
-     VALUES(@id,@owner,@key,@booking,@amount,@currency,'booking-shop');
+   INSERT dbo.PaymentIntents(Id,RequestOwner,RequestKey,BookingReference,Amount,Currency,
+     PayeeId,MerchantClientId,PayeeLabel,ReturnUrl)
+   VALUES(@id,@owner,@key,@booking,@amount,@currency,@payee,@client,@label,@vetted);
   END ELSE IF EXISTS(SELECT 1 FROM dbo.PaymentIntents WHERE Id=@id
-                     AND Amount=@amount AND Currency=@currency AND BookingReference=@booking)
+                     AND Amount=@amount AND Currency=@currency AND BookingReference=@booking
+                     AND (@returnUrl IS NULL OR (ReturnUrl=@vetted AND DATALENGTH(ReturnUrl)=DATALENGTH(@vetted))))
    SET @state=200;
-  ELSE SET @state=409;
+  ELSE BEGIN
+   SET @state=409;
+   SET @error=N'This key is bound to another payment request.';
+  END;
   COMMIT TRANSACTION;
  END TRY
  BEGIN CATCH
   IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
   THROW;
  END CATCH;
- SELECT @state,@id;
+ SELECT @state AS StatusCode,@id AS Id,@error AS Error;
 END;
 GO
 CREATE OR ALTER PROCEDURE dbo.DecidePaymentIntent @id uniqueidentifier,@owner varchar(200),
@@ -464,6 +651,7 @@ GO
 GRANT EXECUTE ON OBJECT::dbo.ReadPaymentIntent TO lab_bank;
 GRANT EXECUTE ON OBJECT::dbo.CreatePaymentIntent TO lab_bank;
 GRANT EXECUTE ON OBJECT::dbo.DecidePaymentIntent TO lab_bank;
+DENY INSERT, UPDATE, DELETE ON OBJECT::dbo.PaymentIntents TO lab_bank;
 GO
 
 -- An intent can have exactly one economic disposition: original-payer refund OR host payout.
@@ -503,9 +691,16 @@ BEGIN
  DECLARE @original uniqueidentifier,@prior uniqueidentifier,@id uniqueidentifier,@transfer uniqueidentifier,
          @payerId varchar(16),@destinationId varchar(16),@priorDestination varchar(16),@priorKind varchar(8),
          @merchantNumber bigint,@merchantId varchar(16),@merchantOwner varchar(200),@destinationNumber bigint,
-         @amount bigint,@status int=200,@error nvarchar(160),@lock nvarchar(255);
- IF @owner<>'service:booking-checkout' THROW 51012,'Checkout client not configured.',1;
+         @amount bigint,@status int=200,@error nvarchar(160),@lock nvarchar(255),
+         @client varchar(128),@allowPayout bit;
  IF @kind NOT IN ('Refund','Payout') THROW 51013,'Unsupported payment disposition.',1;
+ SELECT @client=ClientId,@allowPayout=AllowPayout FROM dbo.PaymentMerchants
+  WHERE CONCAT('service:',ClientId)=@owner COLLATE Latin1_General_100_BIN2
+   AND DATALENGTH(CONCAT('service:',ClientId))=DATALENGTH(@owner);
+ IF @client IS NULL OR (@kind='Payout' AND @allowPayout=0) BEGIN
+  SELECT 403 AS StatusCode,N'Merchant is not entitled to this action.' AS Error;
+  RETURN;
+ END;
  BEGIN TRY
   BEGIN TRANSACTION;
   -- Request lock first, intent lock second. Semantic replays under another key add only an alias.
@@ -514,7 +709,7 @@ BEGIN
   SET @lock='intent:'+LOWER(REPLACE(CONVERT(varchar(36),@intent),'-',''));
   EXEC dbo.LockLabResource @lock;
   SELECT @original=i.TransferId,@amount=i.Amount,@merchantId=i.PayeeId
-   FROM dbo.PaymentIntents i WHERE i.Id=@intent AND i.RequestOwner=@owner;
+   FROM dbo.PaymentIntents i WHERE i.Id=@intent AND i.RequestOwner=@owner AND i.MerchantClientId=@client;
   IF @amount IS NULL SET @status=404;
   ELSE BEGIN
    SELECT @payerId=t.FromId FROM dbo.Transfers t
@@ -527,11 +722,9 @@ BEGIN
     IF @kind='Refund'
      SELECT @destinationId=a.Id,@destinationNumber=a.AccountNumber FROM dbo.Accounts a WHERE a.Id=@payerId;
     ELSE
-     SELECT @destinationId=a.Id,@destinationNumber=a.AccountNumber FROM dbo.Accounts a
-      WHERE a.AccountNumber=@hostAccount AND (
-       (a.AccountNumber=299999999781 AND a.OwnerKey='user:32000000-0000-4000-8000-000000000001') OR
-       (a.AccountNumber=299999999782 AND a.OwnerKey='user:32000000-0000-4000-8000-000000000002') OR
-       (a.AccountNumber=299999999783 AND a.OwnerKey='user:32000000-0000-4000-8000-000000000003'));
+     SELECT @destinationId=a.Id,@destinationNumber=a.AccountNumber
+      FROM dbo.PaymentMerchantPayoutAccounts p JOIN dbo.Accounts a ON a.Id=p.AccountId
+      WHERE p.ClientId=@client AND a.AccountNumber=@hostAccount;
     IF @destinationId IS NULL OR @destinationId=@merchantId BEGIN
      SET @status=409;
      SET @error='The destination is not an eligible bank account.';
@@ -584,4 +777,6 @@ GO
 GRANT EXECUTE ON OBJECT::dbo.ReadPaymentIntentDisposition TO lab_bank;
 GRANT EXECUTE ON OBJECT::dbo.CreatePaymentIntentDisposition TO lab_bank;
 GRANT EXECUTE ON OBJECT::dbo.IsHostedPaymentTransfer TO lab_bank;
+DENY INSERT, UPDATE, DELETE ON OBJECT::dbo.PaymentIntentDispositions TO lab_bank;
+DENY INSERT, UPDATE, DELETE ON OBJECT::dbo.PaymentIntentDispositionRequests TO lab_bank;
 GO

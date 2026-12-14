@@ -10,27 +10,22 @@ Requires Docker with Compose v2. SQL Server’s Linux image targets x86-64.
 On Apple Silicon, the SQL container requests amd64 emulation; if your Docker
 setup cannot run it, use an x86-64 machine.
 
-Start the **shared** identity hub once, from the Booking Architecture Lab
-checkout. This creates the `architecture-identity` Docker network and runs
-the single Keycloak instance used by both labs.
+Run from the Bank repository root with Node.js 24 and Docker Compose:
 
 ```sh
-# In Booking Architecture Lab:
 node scripts/setup-auth.mjs
-docker compose -f identity.compose.yaml up -d
-
-# In Bank Architecture Lab:
 docker compose up --build -d
-docker compose logs -f bank
+docker compose logs -f bank keycloak
 ```
 
-For the hosted checkout version on a machine that has run an earlier Bank Lab,
-stop the older Bank stack with `docker compose down` (without `-v`). In the
-updated Bank checkout, use `COMPOSE_PROJECT_NAME=bank-hosted docker compose up
---build -d` to create fresh demo data without deleting the old volumes. Do not
-run both Bank gateways on the shared network at once: they use the same local
-ports and gateway name. The new banking realm has distinct user IDs; existing
-legacy wallets are not silently reassigned.
+Bank starts its own Keycloak, SQL Server, simulated rail, both Bank APIs and
+the web gateway. Booking and a shared Docker network are not required.
+The setup command generates credentials into Bank's ignored `.env` and
+leaves existing values alone. On a previously initialized SQL volume, keep
+its existing SQL passwords in `.env`; generating a password does not change
+the password inside the volume. To try fresh demo data without deleting
+the old volume, stop the old stack (without `-v`) and start under a new project
+name, for example `docker compose -p bank-fresh up --build -d`.
 
 Open the same React UI in any of these modes:
 
@@ -40,8 +35,8 @@ Open the same React UI in any of these modes:
 | [localhost:8082](http://localhost:8082) | ASP.NET Core API only |
 | [localhost:8083](http://localhost:8083) | Rust/Axum API only |
 
-Choose **Sign in** as `bank-demo` with `BANK_DEMO_PASSWORD` from the Booking
-checkout's generated `.env`. The existing Alice and Bob seed accounts belong to
+Choose **Sign in** as `bank-demo` with `BANK_DEMO_PASSWORD` from Bank's generated
+`.env`. The existing Alice and Bob seed accounts belong to
 that identity. Use `bank-other` with `BANK_OTHER_PASSWORD` to start with a
 separate account list. Enter a known account number to send to another user;
 the sender does not get access to that account's balance or unrelated transfers.
@@ -63,20 +58,21 @@ A settled transfer has a separate **Simulate return** button on its row.
 # End-to-end test, requires Node 22+, Chromium and a fresh demo database:
 npm ci --prefix frontend
 npx --prefix frontend playwright install chromium
-# Point to the Booking checkout's generated identity credentials.
-node --env-file ../booking-architecture-lab/.env tests/smoke.mjs
+node --env-file=.env tests/standalone-auth.mjs
+node --env-file=.env tests/smoke.mjs
 # Optional: stop/restart each bank API to verify nginx failover (interrupts the pinned ports):
 node tests/failover.mjs
 
 # Stop and retain demo data:
 docker compose down
 
-# Delete this lab's transactions. Shared Keycloak and its users are unaffected:
+# Delete standalone Bank's transactions AND its local Keycloak identities:
 docker compose down -v
 ```
 
 The seeded demo accounts are Alice (€500) and Bob (€200). Docker publishes only
-the web container on loopback; nginx proxies API calls to the private backends.
+the web gateway and Keycloak on loopback; nginx proxies API calls to the private
+backends. SQL and the rail have no published ports.
 The bank and rail use different SQL users scoped to their respective databases.
 Only the bootstrap container uses the administrator login. See `.env.example`
 for local defaults; configure overrides before creating the SQL volume.
@@ -84,11 +80,11 @@ These are lab credentials and trust settings, not production secret handling.
 
 ## Identity and access
 
-- The shared Keycloak hub is available on [localhost:8190](http://localhost:8190)
-  by default. Both Bank APIs trust the `banking-lab` realm and fetch signing
-  keys over the external `architecture-identity` network at `lab-keycloak:8080`.
-  If you change the hub port, set the same `LAB_KEYCLOAK_PORT` in Bank's `.env`.
-  The browser learns the port at container startup, without a frontend rebuild.
+- Bank's Keycloak is available at [localhost:8191](http://localhost:8191).
+  Both APIs validate the exact `http://localhost:8191/realms/banking-lab` issuer
+  and fetch discovery/signing keys over the Bank-only identity network from
+  `keycloak:8080`. Set `BANK_KEYCLOAK_PORT` before first start to change its
+  local port. The browser reads the public origin at gateway startup.
 - The public `bank-web` client uses Authorization Code + PKCE (S256). Access and
   refresh tokens stay in the adapter's memory; no token is written to browser storage.
 - Both APIs validate the same issuer, RS256 signature, expiry, `bank-api` audience,
@@ -101,16 +97,38 @@ These are lab credentials and trust settings, not production secret handling.
   client can only list or read its own accounts. Neither service can read or
   spend from a human-owned wallet. The relay has no public port, cannot be
   reached on the web network, and is not a consumer of browser tokens.
-- Configure demo users and test service secrets in the shared identity project's
-  environment before its first realm import. On an existing hub, rotate credentials
-  in Keycloak rather than expecting startup import to overwrite persisted values.
-  Bank's historical realm export is only a reference, never mounted or loaded by Bank
-  Compose. Preserve the shared identity volume to keep each subject's ownership stable.
-  Legacy unauthenticated custom wallets are preserved but remain unassigned until
-  the operator explicitly decides who owns them.
-- Use TLS, a production Keycloak datastore, rotated secrets and real user
-  provisioning before exposing this architecture off a local demo machine.
-  The local simulation still has no real banking, payments or identity data.
+- The local Bank realm seeds `user1`–`user3`, `host1`–`host3`, `bookingapp`
+  and `webshopapp` for lab testing. Use Bank's `LAB_DEMO_PASSWORD` for these
+  Bank sign-ins; Booking has separate login credentials and tokens.
+  Startup realm import only creates a missing realm. Changing a generated
+  env value after first launch does not rotate a persisted Keycloak password
+  or client secret. Use Bank's Keycloak admin to rotate existing credentials.
+- `booking-checkout` and `webshop-checkout` are separate confidential OAuth
+  clients. Their client-credentials tokens target `bank-api` and only permit
+  their allowed payment-intent operations. Configure only the assigned
+  server-side client secret in each merchant application; never provide the
+  Bank admin, SQL, demo user password or an unrelated client's secret.
+- The demo uses loopback HTTP. For a network deployment, use HTTPS for the
+  gateway and identity endpoints and exact allowed app origins. Configure
+  `BANK_PUBLIC_IDENTITY_URL`, `BANK_IDENTITY_BACKCHANNEL_URL` (HTTPS discovery),
+  and `BANK_WEB_ORIGINS`, and disable the lab opt-ins
+  `BANK_ALLOW_INSECURE_METADATA` and `BANK_ENABLE_DEMO_PINS` with `false`.
+  Use production Keycloak storage, proper user provisioning and a secret manager.
+  Changing `BANK_BIND_ADDRESS` alone does not make this local demo production-ready.
+
+### Legacy shared identity (optional)
+
+Only for older versions of Booking that launched Keycloak as a shared hub:
+start that hub separately, set its `LAB_KEYCLOAK_PORT` in the Bank checkout,
+and opt in to the compatibility overlay:
+
+```sh
+docker compose -f compose.yaml -f compose.shared-identity.yaml up --build -d
+```
+
+This uses the older `architecture-identity` network and does not start Bank's
+local Keycloak. Keep standalone and legacy stacks on distinct ports if both
+are needed. The standalone default needs neither the old hub nor its network.
 
 ## Architecture and technology choice
 
@@ -245,7 +263,7 @@ With the Booking checkout's split-realm identity hub running and Bank started,
 run the hosted checkout test with the generated sandbox secrets:
 
 ```sh
-node --env-file ../booking-architecture-lab/.env tests/hosted-checkout.mjs
+node --env-file=.env tests/hosted-checkout.mjs
 ```
 
 The CI integration job requires the repository variable
@@ -296,5 +314,9 @@ To verify PIN denial, idempotent refund, the mutually exclusive disposition,
 and seeded account balances against local SQL and Keycloak:
 
 ```sh
-node --env-file ../booking-architecture-lab/.env tests/money-movement.mjs
+node --env-file=.env tests/money-movement.mjs
 ```
+
+## Connect a merchant application
+
+[Register Booking or a new merchant](docs/register-a-merchant.md) explains how Bank issues private credentials, how the merchant configures its own service, and how to verify the receiving account.

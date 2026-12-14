@@ -41,7 +41,7 @@ public sealed class SqlDatabase(string connectionString)
         var cmd = new SqlCommand(sql, c, t);
         foreach (var (name, value) in parameters)
         {
-            if (value is string text) cmd.Parameters.Add(name, name=="@name" ? SqlDbType.NVarChar : SqlDbType.VarChar, name == "@resource" ? 255 : Math.Max(1, text.Length)).Value = text;
+            if (value is string text) cmd.Parameters.Add(name, name is "@name" or "@returnUrl" ? SqlDbType.NVarChar : SqlDbType.VarChar, name == "@resource" ? 255 : Math.Max(1, text.Length)).Value = text;
             else cmd.Parameters.AddWithValue(name, value);
         }
         return cmd;

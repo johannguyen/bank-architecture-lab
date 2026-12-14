@@ -3,41 +3,26 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
-  compose:
+  standalone:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose config --quiet
-      - run: docker compose build bank bank-rust web
-      - run: node --check tests/hosted-checkout.mjs
-  hosted-checkout:
-    if: vars.BOOKING_SHARED_IDENTITY_REF != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: johannguyen/booking-architecture-lab
-          ref: ${{ vars.BOOKING_SHARED_IDENTITY_REF }}
-          path: identity-hub
-          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: node scripts/setup-auth.mjs
+      - run: docker compose config --quiet
+      - run: docker compose -f compose.yaml -f compose.shared-identity.yaml config --quiet
       - run: npm --prefix frontend ci
       - run: cd frontend && npx playwright install --with-deps chromium
-      - run: |
-          cd identity-hub
-          node scripts/setup-auth.mjs
-          docker compose -f identity.compose.yaml up -d
       - run: docker compose up --build -d
-      - run: node --env-file=identity-hub/.env tests/smoke.mjs
-      - run: node --env-file=identity-hub/.env tests/hosted-checkout.mjs
-      - run: node --env-file=identity-hub/.env tests/money-movement.mjs
-      - run: node tests/failover.mjs
+      - run: node --env-file=.env tests/standalone-auth.mjs
+      - run: node --env-file=.env tests/smoke.mjs
+      - run: node --env-file=.env tests/hosted-checkout.mjs
+      - run: node --env-file=.env tests/money-movement.mjs
+      - run: node --env-file=.env tests/failover.mjs
       - if: failure()
-        run: docker compose logs --no-color && (cd identity-hub && docker compose -f identity.compose.yaml logs --no-color)
+        run: docker compose logs --no-color
       - if: always()
-        run: docker compose down -v; (cd identity-hub && docker compose -f identity.compose.yaml down -v)
+        run: docker compose down -v

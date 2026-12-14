@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using static SqlDatabase;
 
-public sealed record NewPaymentIntent(long Amount,string Currency,Guid BookingReference);
+public sealed record NewPaymentIntent(long Amount,string Currency,Guid BookingReference,string? ReturnUrl=null);
 public sealed record PayerApproval(long FromAccount,string? Pin);
 public sealed record HostPayout(long HostAccount);
 
@@ -18,10 +18,15 @@ public sealed partial class BankStore
             return rows.SingleOrDefault();
         },ct);
 
-    internal Task<(int Status,Guid Id)> CreateIntent(Guid key,NewPaymentIntent request,string owner,CancellationToken ct) =>
-        db.Use(async c=>(await Query(c,null,"EXEC dbo.CreatePaymentIntent @key,@amount,@currency,@booking,@owner",
-            r=>(r.GetInt32(0),r.GetGuid(1)),ct,
-            ("@key",key),("@amount",request.Amount),("@currency",request.Currency),("@booking",request.BookingReference),("@owner",owner))).Single(),ct);
+    internal Task<bool> IsPaymentMerchant(string owner,CancellationToken ct) =>
+        db.Use(async c=>(await Query(c,null,"EXEC dbo.IsPaymentMerchant @owner",r=>r.GetBoolean(0),ct,
+            ("@owner",owner))).Single(),ct);
+
+    internal Task<(int Status,Guid? Id,string? Error)> CreateIntent(Guid key,NewPaymentIntent request,string owner,CancellationToken ct) =>
+        db.Use(async c=>(await Query(c,null,"EXEC dbo.CreatePaymentIntent @key,@amount,@currency,@booking,@owner,@returnUrl",
+            r=>(r.GetInt32(0),r.IsDBNull(1)?(Guid?)null:r.GetGuid(1),r.IsDBNull(2)?null:r.GetString(2)),ct,
+            ("@key",key),("@amount",request.Amount),("@currency",request.Currency),("@booking",request.BookingReference),
+            ("@owner",owner),("@returnUrl",(object?)request.ReturnUrl??DBNull.Value))).Single(),ct);
 
     internal Task<(int Status,string? Error)> DecideIntent(Guid id,string owner,long source,bool decline,string? pin,bool allowDemoPin,CancellationToken ct) =>
         db.Use(async c=>(await Query(c,null,"EXEC dbo.DecidePaymentIntent @id,@owner,@source,@decline,@pin,@allowDemoPin",
@@ -52,13 +57,14 @@ public sealed partial class BankController
         [FromBody] NewPaymentIntent data,[FromServices] BankStore store,CancellationToken ct)
     {
         if (!Guid.TryParse(key,out var requestId) || requestId==Guid.Empty || data.BookingReference==Guid.Empty ||
-            data.Currency!="EUR" || data.Amount is <= 0 or > 100_000_000)
-            return BadRequest(new {error="A booking UUID, idempotency UUID, integer cents and EUR are required."});
+            data.Currency!="EUR" || data.Amount is <= 0 or > 100_000_000 || data.ReturnUrl?.Length>400)
+            return BadRequest(new {error="A reference UUID, idempotency UUID, integer cents and EUR are required. Return URLs cannot exceed 400 characters."});
         var owner=User.OwnerKey();
         var result=await store.CreateIntent(requestId,data,owner,ct);
-        if (result.Status==409) return Conflict(new {error="This key is bound to another payment request."});
-        var row=await store.ReadIntent(result.Id,owner,false,ct);
-        return result.Status==201 ? CreatedAtAction(nameof(PaymentIntentDetails),new {id=result.Id},row) : Ok(row);
+        if (result.Status is 400 or 403 or 409) return StatusCode(result.Status,new {error=result.Error});
+        if (result.Id is not {} id) return StatusCode(500,new {error="The bank did not create an intent."});
+        var row=await store.ReadIntent(id,owner,false,ct);
+        return result.Status==201 ? CreatedAtAction(nameof(PaymentIntentDetails),new {id},row) : Ok(row);
     }
 
     [Authorize(Policy=BankAuthentication.IntentRead)]
@@ -67,7 +73,9 @@ public sealed partial class BankController
     public async Task<IActionResult> PaymentIntentDetails(Guid id,[FromServices] BankStore store,CancellationToken ct)
     {
         var owner=User.OwnerKey();
-        return await store.ReadIntent(id,owner,owner.StartsWith("user:",StringComparison.Ordinal),ct) is {} row
+        var human=owner.StartsWith("user:",StringComparison.Ordinal);
+        if (!human && !await store.IsPaymentMerchant(owner,ct)) return Forbid();
+        return await store.ReadIntent(id,owner,human,ct) is {} row
             ? Ok(row) : NotFound();
     }
 
@@ -89,7 +97,7 @@ public sealed partial class BankController
     [ResponseCache(NoStore=true,Location=ResponseCacheLocation.None)]
     public async Task<IActionResult> PaymentDisposition(Guid id,[FromServices] BankStore store,CancellationToken ct)
     {
-        if (User.OwnerKey()!="service:booking-checkout") return Forbid();
+        if (!await store.IsPaymentMerchant(User.OwnerKey(),ct)) return Forbid();
         return await store.ReadDisposition(id,User.OwnerKey(),ct) is {} row ? Ok(row) : NotFound();
     }
 
@@ -126,6 +134,7 @@ public sealed partial class BankController
             return BadRequest(new {error="Use a UUID Idempotency-Key."});
         var owner=User.OwnerKey();
         var result=await store.CreateDisposition(id,owner,requestId,kind,host,ct);
+        if(result.Status==403) return StatusCode(403,new {error=result.Error});
         if(result.Status==404) return NotFound();
         if(result.Status==409) return Conflict(new {error=result.Error??"Payment disposition could not be completed."});
         var row=await store.ReadDisposition(id,owner,ct);

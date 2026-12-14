@@ -7,9 +7,9 @@ import {securedFetch,humanSession} from './auth-session.mjs';
 const dotnet=process.env.BANK_DOTNET_URL??'http://127.0.0.1:8082';
 const rust=process.env.BANK_RUST_URL??'http://127.0.0.1:8083';
 const bank=process.env.BANK_COMPARE_URL??'http://localhost:8081';
-const keycloak=process.env.BANK_TEST_KC_URL??`http://127.0.0.1:${process.env.LAB_KEYCLOAK_PORT??'8190'}`;
+const keycloak=process.env.BANK_TEST_KC_URL??`http://127.0.0.1:${process.env.BANK_KEYCLOAK_PORT??process.env.LAB_KEYCLOAK_PORT??'8191'}`;
 const secret=process.env.BOOKING_CHECKOUT_SECRET;
-assert(secret,'Load BOOKING_CHECKOUT_SECRET from the split-realm identity environment.');
+assert(secret,'Load BOOKING_CHECKOUT_SECRET from the Bank lab .env.');
 const clientToken=await fetch(keycloak+'/realms/banking-lab/protocol/openid-connect/token',{
   method:'POST',body:new URLSearchParams({grant_type:'client_credentials',
     client_id:'booking-checkout',client_secret:secret})});
@@ -46,7 +46,7 @@ try {
   await page.locator('#password').fill(process.env.BANK_DEMO_PASSWORD);
   await page.locator('#kc-login').click();
   await page.getByText('Payee: BookingApp').waitFor();
-  assert.equal(await page.getByRole('link',{name:'Return to Booking'}).getAttribute('href'),
+  assert.equal(await page.getByRole('link',{name:'Return to BookingApp'}).getAttribute('href'),
     'http://localhost:8090/payment-return');
   await page.getByRole('combobox',{name:'From account'}).selectOption('100000000001');
   await page.getByRole('button',{name:/Approve/}).click();
