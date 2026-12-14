@@ -151,7 +151,11 @@ IF COLUMNPROPERTY(OBJECT_ID('dbo.Transfers'),'RequestOwnerKey','AllowsNull')=1 B
  JOIN sys.index_columns i ON i.object_id=k.parent_object_id AND i.index_id=k.unique_index_id AND i.key_ordinal=1
  WHERE k.parent_object_id=OBJECT_ID('dbo.Transfers') AND k.type='UQ'
   AND COL_NAME(i.object_id,i.column_id)='RequestKey';
- IF @old IS NOT NULL EXEC(N'ALTER TABLE dbo.Transfers DROP CONSTRAINT '+QUOTENAME(@old));
+ IF @old IS NOT NULL
+ BEGIN
+   DECLARE @dropLegacy nvarchar(258)=N'ALTER TABLE dbo.Transfers DROP CONSTRAINT '+QUOTENAME(@old);
+   EXEC sys.sp_executesql @dropLegacy;
+ END;
  ALTER TABLE dbo.Transfers ADD CONSTRAINT UQ_Transfers_OwnerRequest UNIQUE(RequestOwnerKey,RequestKey);
  COMMIT TRANSACTION;
 END;
