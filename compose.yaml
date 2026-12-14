@@ -7,6 +7,7 @@ x-bank-auth: &bank-auth
   Auth__CustomerClientId: bank-web
   Auth__ServiceClientIds: bank-integration,bank-readonly,booking-checkout
   Auth__AllowInsecureMetadata: "true"
+  HostedPayments__DemoPinsEnabled: "${BANK_ENABLE_DEMO_PINS:-true}"
 
 services:
   sql:

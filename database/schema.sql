@@ -58,7 +58,7 @@ END;
 GO
 IF OBJECT_ID('dbo.Liquidity','U') IS NULL BEGIN
  CREATE TABLE dbo.Liquidity(Id char(1) NOT NULL PRIMARY KEY, Balance bigint NOT NULL CHECK(Balance>=0));
- INSERT dbo.Liquidity VALUES ('A',1000000),('B',1000000);
+ INSERT dbo.Liquidity VALUES ('A',100000000),('B',100000000);
  CREATE TABLE dbo.Instructions(
    Id uniqueidentifier NOT NULL PRIMARY KEY, Amount bigint NOT NULL CHECK(Amount>0),
    Mode varchar(16) NOT NULL, Result varchar(12) NOT NULL, VisibleAfter datetime2 NOT NULL,
@@ -172,7 +172,7 @@ END;
 GO
 CREATE OR ALTER PROCEDURE dbo.CreateBankTransfer
  @key uniqueidentifier, @amount bigint, @mode varchar(16), @from bigint, @to bigint, @owner varchar(200),
- @transferId uniqueidentifier=NULL OUTPUT, @transferError nvarchar(160)=NULL OUTPUT, @returnRows bit=1
+ @transferId uniqueidentifier=NULL OUTPUT, @transferError nvarchar(160)=NULL OUTPUT, @returnRows bit=1, @merchantMovement bit=0
 AS
 BEGIN
  SET NOCOUNT ON;
@@ -193,7 +193,8 @@ BEGIN
   END ELSE BEGIN
    SELECT @a=Id FROM dbo.Accounts WHERE AccountNumber=@from AND OwnerKey=@owner;
    SELECT @b=Id FROM dbo.Accounts WHERE AccountNumber=@to;
-   IF @a IS NULL OR @b IS NULL OR @a=@b SET @error='Choose a source account you own and an existing recipient.';
+   IF @a='booking-shop' AND @merchantMovement=0 SET @error='BookingApp funds are managed by the hosted settlement workflow.';
+   ELSE IF @a IS NULL OR @b IS NULL OR @a=@b SET @error='Choose a source account you own and an existing recipient.';
    ELSE BEGIN
     SELECT @first=CASE WHEN @a COLLATE Latin1_General_100_BIN2 < @b THEN @a ELSE @b END,
            @second=CASE WHEN @a COLLATE Latin1_General_100_BIN2 < @b THEN @b ELSE @a END;
@@ -293,12 +294,47 @@ GO
 GRANT EXECUTE ON OBJECT::dbo.ApplyBankRailReport TO lab_bank;
 GO
 
--- The settlement wallet is a simulator-owned account; booking cannot choose a recipient.
+-- Opening credits are synthetic and assigned only on first insert.
 IF NOT EXISTS(SELECT 1 FROM dbo.Accounts WHERE Id='booking-shop') BEGIN
  INSERT dbo.Accounts(Id,Posted,AccountNumber,CustomerName,BankSide,OwnerKey)
- VALUES('booking-shop',0,299999999988,N'Booking Architecture Lab','B','system:booking-shop');
+ VALUES('booking-shop',100000000,299999999988,N'BookingApp','B','user:33000000-0000-4000-8000-000000000001');
 END;
+UPDATE dbo.Accounts SET OwnerKey='user:33000000-0000-4000-8000-000000000001', CustomerName=N'BookingApp'
+ WHERE Id='booking-shop' AND OwnerKey='system:booking-shop';
 GO
+INSERT dbo.Accounts(Id,Posted,AccountNumber,CustomerName,BankSide,OwnerKey)
+ SELECT d.Id,1000000,d.Number,d.DisplayName,d.Bank,d.OwnerKey FROM (VALUES
+ ('demo-user1',299999999771,N'user1','A','user:31000000-0000-4000-8000-000000000001'),
+ ('demo-user2',299999999772,N'user2','A','user:31000000-0000-4000-8000-000000000002'),
+ ('demo-user3',299999999773,N'user3','A','user:31000000-0000-4000-8000-000000000003'),
+ ('demo-host1',299999999781,N'host1','B','user:32000000-0000-4000-8000-000000000001'),
+ ('demo-host2',299999999782,N'host2','B','user:32000000-0000-4000-8000-000000000002'),
+ ('demo-host3',299999999783,N'host3','B','user:32000000-0000-4000-8000-000000000003')
+ ) d(Id,Number,DisplayName,Bank,OwnerKey)
+ WHERE NOT EXISTS(SELECT 1 FROM dbo.Accounts a WHERE a.Id=d.Id);
+GO
+IF OBJECT_ID('dbo.DemoApprovalPins','U') IS NULL
+ CREATE TABLE dbo.DemoApprovalPins(
+    OwnerKey varchar(200) COLLATE Latin1_General_100_BIN2 NOT NULL PRIMARY KEY,
+    Salt uniqueidentifier NOT NULL,
+    PinDigest binary(32) NOT NULL
+ );
+GO
+-- The known fixture PINs are not a production security factor or an identity credential.
+DECLARE @seeds TABLE(OwnerKey varchar(200),Pin varchar(4),Salt uniqueidentifier DEFAULT NEWID());
+INSERT @seeds(OwnerKey,Pin)
+ SELECT a.OwnerKey,a.Pin
+ FROM (VALUES
+ ('user:31000000-0000-4000-8000-000000000001','1111'),('user:31000000-0000-4000-8000-000000000002','2222'),
+ ('user:31000000-0000-4000-8000-000000000003','3333'),('user:32000000-0000-4000-8000-000000000001','7777'),
+ ('user:32000000-0000-4000-8000-000000000002','8888'),('user:32000000-0000-4000-8000-000000000003','9999'),
+ ('user:33000000-0000-4000-8000-000000000001','0000')) a(OwnerKey,Pin)
+
+ WHERE NOT EXISTS(SELECT 1 FROM dbo.DemoApprovalPins p WHERE p.OwnerKey=a.OwnerKey);
+INSERT dbo.DemoApprovalPins(OwnerKey,Salt,PinDigest)
+ SELECT OwnerKey,Salt,HASHBYTES('SHA2_256',CONCAT(CONVERT(varchar(36),Salt),':',Pin)) FROM @seeds;
+GO
+
 IF OBJECT_ID('dbo.PaymentIntents','U') IS NULL BEGIN
  CREATE TABLE dbo.PaymentIntents(
   Id uniqueidentifier NOT NULL CONSTRAINT PK_PaymentIntents PRIMARY KEY,
@@ -336,7 +372,8 @@ BEGIN
  SET NOCOUNT ON;
  DECLARE @json nvarchar(max);
  SET @json=(SELECT Id AS id,Amount AS amount,Currency AS currency,Status AS status,Payee AS payee,
-   BookingReference AS bookingReference,TransferId AS transferId,CONCAT(CONVERT(varchar(33),ExpiresAt,126),'Z') AS expiresAt
+   BookingReference AS bookingReference,TransferId AS transferId,CONCAT(CONVERT(varchar(33),ExpiresAt,126),'Z') AS expiresAt,
+   CAST(CASE WHEN @human=1 AND EXISTS(SELECT 1 FROM dbo.DemoApprovalPins p WHERE p.OwnerKey=@owner) THEN 1 ELSE 0 END AS bit) AS requiresPin
    FROM dbo.PaymentIntentStatus WHERE Id=@id
    AND ((@human=0 AND RequestOwner=@owner) OR (@human=1 AND (PayerOwner IS NULL OR PayerOwner=@owner)))
    FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);
@@ -373,7 +410,7 @@ BEGIN
 END;
 GO
 CREATE OR ALTER PROCEDURE dbo.DecidePaymentIntent @id uniqueidentifier,@owner varchar(200),
- @from bigint,@decline bit AS
+ @from bigint,@decline bit,@pin varchar(32)=NULL,@allowDemoPin bit=0 AS
 BEGIN
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
@@ -400,7 +437,15 @@ BEGIN
    SET @error='The payment request has expired.';
   END ELSE IF @decline=1
    UPDATE dbo.PaymentIntents SET PayerOwner=@owner,Declined=1 WHERE Id=@id;
-  ELSE BEGIN
+  ELSE IF EXISTS(SELECT 1 FROM dbo.DemoApprovalPins p WHERE p.OwnerKey=@owner)
+     AND (@allowDemoPin=0 OR @pin IS NULL OR DATALENGTH(@pin)<>4
+       OR @pin COLLATE Latin1_General_100_BIN2 NOT LIKE '[0-9][0-9][0-9][0-9]'
+       OR NOT EXISTS(SELECT 1 FROM dbo.DemoApprovalPins p WHERE p.OwnerKey=@owner
+         AND p.PinDigest=HASHBYTES('SHA2_256',CONCAT(CONVERT(varchar(36),p.Salt),':',@pin))))
+  BEGIN
+   SET @status=403;
+   SET @error=CASE WHEN @allowDemoPin=1 THEN 'Enter the correct demo approval PIN.' ELSE 'Demo PIN authorization is disabled in this environment.' END;
+  END ELSE BEGIN
    -- Uses the same account locks, available balance check, ledger and outbox as normal bank transfers.
    EXEC dbo.CreateBankTransfer @key,@amount,'normal',@from,@to,@owner,
         @transferId=@transfer OUTPUT,@transferError=@error OUTPUT,@returnRows=0;
@@ -419,4 +464,124 @@ GO
 GRANT EXECUTE ON OBJECT::dbo.ReadPaymentIntent TO lab_bank;
 GRANT EXECUTE ON OBJECT::dbo.CreatePaymentIntent TO lab_bank;
 GRANT EXECUTE ON OBJECT::dbo.DecidePaymentIntent TO lab_bank;
+GO
+
+-- An intent can have exactly one economic disposition: original-payer refund OR host payout.
+IF OBJECT_ID('dbo.PaymentIntentDispositions','U') IS NULL BEGIN
+ CREATE TABLE dbo.PaymentIntentDispositions(
+  Id uniqueidentifier NOT NULL PRIMARY KEY,
+  IntentId uniqueidentifier NOT NULL UNIQUE REFERENCES dbo.PaymentIntents(Id),
+  Kind varchar(8) NOT NULL CHECK(Kind IN ('Refund','Payout')),
+  DestinationId varchar(16) NOT NULL REFERENCES dbo.Accounts(Id),
+  TransferId uniqueidentifier NOT NULL UNIQUE REFERENCES dbo.Transfers(Id)
+ );
+ CREATE TABLE dbo.PaymentIntentDispositionRequests(
+  RequestOwner varchar(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
+  RequestKey uniqueidentifier NOT NULL,
+  DispositionId uniqueidentifier NOT NULL REFERENCES dbo.PaymentIntentDispositions(Id),
+  PRIMARY KEY(RequestOwner,RequestKey)
+ );
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.ReadPaymentIntentDisposition @intent uniqueidentifier,@owner varchar(200) AS
+BEGIN
+ SET NOCOUNT ON;
+ DECLARE @json nvarchar(max);
+ SET @json=(SELECT d.Id AS id,d.Kind AS kind,i.Amount AS amount,i.Currency AS currency,d.TransferId AS transferId,
+        CASE WHEN t.State IN ('Settled','Rejected','Returned') THEN t.State ELSE 'Pending' END AS status
+   FROM dbo.PaymentIntentDispositions d JOIN dbo.PaymentIntents i ON d.IntentId=i.Id
+   JOIN dbo.Transfers t ON t.Id=d.TransferId
+   WHERE d.IntentId=@intent AND i.RequestOwner=@owner FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);
+ SELECT NULLIF(@json,'');
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.CreatePaymentIntentDisposition @intent uniqueidentifier,@owner varchar(200),
+ @key uniqueidentifier,@kind varchar(8),@hostAccount bigint=NULL AS
+BEGIN
+ SET NOCOUNT ON;
+ SET XACT_ABORT ON;
+ DECLARE @original uniqueidentifier,@prior uniqueidentifier,@id uniqueidentifier,@transfer uniqueidentifier,
+         @payerId varchar(16),@destinationId varchar(16),@priorDestination varchar(16),@priorKind varchar(8),
+         @merchantNumber bigint,@merchantId varchar(16),@merchantOwner varchar(200),@destinationNumber bigint,
+         @amount bigint,@status int=200,@error nvarchar(160),@lock nvarchar(255);
+ IF @owner<>'service:booking-checkout' THROW 51012,'Checkout client not configured.',1;
+ IF @kind NOT IN ('Refund','Payout') THROW 51013,'Unsupported payment disposition.',1;
+ BEGIN TRY
+  BEGIN TRANSACTION;
+  -- Request lock first, intent lock second. Semantic replays under another key add only an alias.
+  SET @lock='disposition-request:'+CONVERT(varchar(64),HASHBYTES('SHA2_256',CONCAT(@owner,':',CONVERT(varchar(36),@key))),2);
+  EXEC dbo.LockLabResource @lock;
+  SET @lock='intent:'+LOWER(REPLACE(CONVERT(varchar(36),@intent),'-',''));
+  EXEC dbo.LockLabResource @lock;
+  SELECT @original=i.TransferId,@amount=i.Amount,@merchantId=i.PayeeId
+   FROM dbo.PaymentIntents i WHERE i.Id=@intent AND i.RequestOwner=@owner;
+  IF @amount IS NULL SET @status=404;
+  ELSE BEGIN
+   SELECT @payerId=t.FromId FROM dbo.Transfers t
+    WHERE t.Id=@original AND t.State='Settled' AND t.ToId=@merchantId AND t.Amount=@amount;
+   SELECT @merchantNumber=a.AccountNumber,@merchantOwner=a.OwnerKey FROM dbo.Accounts a WHERE a.Id=@merchantId;
+   IF @payerId IS NULL BEGIN
+    SET @status=409;
+    SET @error='The original hosted payment has not settled.';
+   END ELSE BEGIN
+    IF @kind='Refund'
+     SELECT @destinationId=a.Id,@destinationNumber=a.AccountNumber FROM dbo.Accounts a WHERE a.Id=@payerId;
+    ELSE
+     SELECT @destinationId=a.Id,@destinationNumber=a.AccountNumber FROM dbo.Accounts a
+      WHERE a.AccountNumber=@hostAccount AND (
+       (a.AccountNumber=299999999781 AND a.OwnerKey='user:32000000-0000-4000-8000-000000000001') OR
+       (a.AccountNumber=299999999782 AND a.OwnerKey='user:32000000-0000-4000-8000-000000000002') OR
+       (a.AccountNumber=299999999783 AND a.OwnerKey='user:32000000-0000-4000-8000-000000000003'));
+    IF @destinationId IS NULL OR @destinationId=@merchantId BEGIN
+     SET @status=409;
+     SET @error='The destination is not an eligible bank account.';
+    END ELSE BEGIN
+     SELECT @prior=r.DispositionId FROM dbo.PaymentIntentDispositionRequests r
+      WHERE r.RequestOwner=@owner AND r.RequestKey=@key;
+     SELECT @id=d.Id,@priorKind=d.Kind,@priorDestination=d.DestinationId
+      FROM dbo.PaymentIntentDispositions d WHERE d.IntentId=@intent;
+     IF (@prior IS NOT NULL AND (@id IS NULL OR @prior<>@id)) OR
+        (@id IS NOT NULL AND (@priorKind<>@kind OR @priorDestination<>@destinationId))
+     BEGIN
+      SET @status=409;
+      SET @error='This payment or key already has a different disposition.';
+     END ELSE BEGIN
+      IF @id IS NULL BEGIN
+       DECLARE @transferKey uniqueidentifier=NEWID();
+       EXEC dbo.CreateBankTransfer @transferKey,@amount,'normal',@merchantNumber,@destinationNumber,@merchantOwner,
+        @transferId=@transfer OUTPUT,@transferError=@error OUTPUT,@returnRows=0,@merchantMovement=1;
+       IF @transfer IS NULL OR @error IS NOT NULL SET @status=409;
+       ELSE BEGIN
+        SET @id=NEWID();
+        INSERT dbo.PaymentIntentDispositions(Id,IntentId,Kind,DestinationId,TransferId)
+         VALUES(@id,@intent,@kind,@destinationId,@transfer);
+        SET @status=202;
+       END;
+      END;
+      IF @status IN (200,202) AND @prior IS NULL
+       INSERT dbo.PaymentIntentDispositionRequests(RequestOwner,RequestKey,DispositionId) VALUES(@owner,@key,@id);
+     END;
+    END;
+   END;
+  END;
+  COMMIT TRANSACTION;
+ END TRY
+ BEGIN CATCH
+  IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+  THROW;
+ END CATCH;
+ SELECT @status,@error;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.IsHostedPaymentTransfer @transfer uniqueidentifier AS
+BEGIN
+ SET NOCOUNT ON;
+ SELECT CAST(CASE WHEN EXISTS(SELECT 1 FROM dbo.PaymentIntents WHERE TransferId=@transfer)
+  OR EXISTS(SELECT 1 FROM dbo.PaymentIntentDispositions WHERE TransferId=@transfer)
+  THEN 1 ELSE 0 END AS bit);
+END;
+GO
+GRANT EXECUTE ON OBJECT::dbo.ReadPaymentIntentDisposition TO lab_bank;
+GRANT EXECUTE ON OBJECT::dbo.CreatePaymentIntentDisposition TO lab_bank;
+GRANT EXECUTE ON OBJECT::dbo.IsHostedPaymentTransfer TO lab_bank;
 GO

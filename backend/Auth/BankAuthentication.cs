@@ -15,6 +15,8 @@ public static class BankAuthentication
     public const string TransferReturn = "transfers:return";
     public const string IntentCreate = "intents:create";
     public const string IntentRead = "intents:read";
+    public const string IntentRefund = "intents:refund";
+    public const string IntentPayout = "intents:payout";
     public const string IntentAuthorize = "intents:authorize";
     public const string OwnerClaim = "bank_owner";
 
@@ -103,8 +105,14 @@ public static class BankAuthentication
             .AddPolicy(IntentRead, Require(IntentRead))
             .AddPolicy(IntentCreate, b => b.RequireAuthenticatedUser().RequireAssertion(c =>
                 c.User.FindFirst("azp")?.Value == "booking-checkout" && ClientRoles(c.User, audience).Contains(IntentCreate)))
+            .AddPolicy(IntentRefund, Checkout(IntentRefund))
+            .AddPolicy(IntentPayout, Checkout(IntentPayout))
             .AddPolicy(IntentAuthorize, b => b.RequireAuthenticatedUser().RequireAssertion(c =>
                 c.User.FindFirst("azp")?.Value == customer && ClientRoles(c.User, audience).Contains("customer")));
+
+        Action<AuthorizationPolicyBuilder> Checkout(string scope) => builder => builder.RequireAuthenticatedUser()
+            .RequireAssertion(c => c.User.FindFirst("azp")?.Value == "booking-checkout"
+                && ClientRoles(c.User, audience).Contains(scope));
 
         Action<AuthorizationPolicyBuilder> Require(string scope) => builder => builder.RequireAuthenticatedUser()
             .RequireAssertion(context =>
@@ -114,6 +122,12 @@ public static class BankAuthentication
                 return p.FindFirst("azp")?.Value == customer ? roles.Contains("customer") : roles.Contains(scope);
             });
     }
+
+    public static bool DemoPinsAllowed(IConfiguration config) =>
+        config.GetValue<bool>("HostedPayments:DemoPinsEnabled") &&
+        config.GetValue<bool>("Auth:AllowInsecureMetadata") &&
+        Uri.TryCreate(config["Auth:Issuer"],UriKind.Absolute,out var issuer) &&
+        issuer.Scheme==Uri.UriSchemeHttp && issuer.Host=="localhost";
 
     public static string OwnerKey(this ClaimsPrincipal user) =>
         user.FindFirst(OwnerClaim)?.Value ?? throw new InvalidOperationException("Missing validated bank owner.");

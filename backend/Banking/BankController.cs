@@ -65,6 +65,8 @@ public sealed partial class BankController : ControllerBase
     {
         var transfer = await store.FindFor(id, User.OwnerKey(), true, ct);
         if (transfer is null) return NotFound();
+        if (await store.IsHostedTransfer(id,ct))
+            return Conflict(new { error = "Use Booking's refund flow for hosted payments." });
         if (transfer.State == "Returned") return Ok(transfer);
         if (transfer.State != "Settled") return Conflict(new { error = "Only a settled transfer can be returned." });
         try

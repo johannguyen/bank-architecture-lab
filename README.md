@@ -224,8 +224,7 @@ or use the dashboard.
 
 Booking creates an amount-bound payment intent using the `booking-checkout`
 service client. Only that client can create or poll its intents; it cannot
-debit customer bank accounts directly. The merchant is the seeded **Booking
-Architecture Lab** settlement wallet, selected by Bank, not by the caller.
+debit customer bank accounts directly. The merchant is the seeded **BookingApp** settlement wallet, selected by Bank, not by the caller.
 
 Open `http://localhost:8081/approve-payment?id=<intent-id>` to sign in directly
 to the separate `banking-lab` realm. The Bank page displays the exact payee and
@@ -252,3 +251,50 @@ node --env-file ../booking-architecture-lab/.env tests/hosted-checkout.mjs
 The CI integration job requires the repository variable
 `BOOKING_SHARED_IDENTITY_REF` pinned to a published Booking commit that defines
 the split-realm hub. Without a pin, CI still builds both APIs and the Bank UI.
+
+## Sandbox balances, PINs, refunds and payouts
+
+The banking-lab Keycloak realm uses the generated `LAB_DEMO_PASSWORD` for the
+seven demo identities. The separate PIN is only for hosted approval after OIDC
+sign-in, not a way to log in. The default local Compose stack exposes its web
+ports only on loopback. Native Bank APIs disable the demo PIN gate unless
+explicitly enabled with a loopback HTTP issuer and insecure metadata opt-in;
+PIN-required approvals fail closed when disabled. Do not use these fixed PINs
+and dev-mode services on a public listener or for real money.
+
+| Bank identity | Account | Opening simulated balance | Demo approval PIN |
+|---|---:|---:|---|
+| user1 | 299999999771 | €10,000 | 1111 |
+| user2 | 299999999772 | €10,000 | 2222 |
+| user3 | 299999999773 | €10,000 | 3333 |
+| host1 | 299999999781 | €10,000 | 7777 |
+| host2 | 299999999782 | €10,000 | 8888 |
+| host3 | 299999999783 | €10,000 | 9999 |
+| bookingapp | 299999999988 | €1,000,000 | 0000 |
+
+Opening balances are set on first insert, never refreshed on restart. The
+existing BookingApp wallet, if present, keeps its historical balance; start a
+new *demo* Compose project if you want to inspect a completely fresh setup.
+The `bookingapp` identity can inspect its wallet but cannot debit it via the
+general transfer API.
+
+Only the scoped `booking-checkout` service can request a hosted refund or
+payout. It sends a UUID `Idempotency-Key` to
+`POST /api/payment-intents/{id}/refund` (empty JSON body) or
+`POST /api/payment-intents/{id}/payout` (JSON `{"hostAccount":299999999781}`).
+A settled original payment permits exactly one disposition: refund the
+original payer in full, or pay exactly one eligible seeded host in full.
+The bank verifies the original transfer, sets the amount itself, and records the
+new transfer and disposition in one transaction. Booking polls
+`GET /api/payment-intents/{id}/disposition`; the original payment status stays
+separate. Replay the same key on a transport timeout. Accepted is not settled,
+and a confirmed rejection is not permission to create the opposite operation.
+A regular same-account bank transfer cannot substitute for or reverse one of
+these hosted movements.
+
+To verify PIN denial, idempotent refund, the mutually exclusive disposition,
+and seeded account balances against local SQL and Keycloak:
+
+```sh
+node --env-file ../booking-architecture-lab/.env tests/money-movement.mjs
+```
