@@ -1,6 +1,16 @@
 name: bank-architecture-lab
+x-bank-auth: &bank-auth
+  Auth__Issuer: "http://localhost:${LAB_KEYCLOAK_PORT:-8190}/realms/architecture-labs"
+  Auth__MetadataAddress: "http://lab-keycloak:8080/realms/architecture-labs/.well-known/openid-configuration"
+  Auth__JwksUri: "http://lab-keycloak:8080/realms/architecture-labs/protocol/openid-connect/certs"
+  Auth__Audience: bank-api
+  Auth__CustomerClientId: bank-web
+  Auth__ServiceClientIds: bank-integration,bank-readonly
+  Auth__AllowInsecureMetadata: "true"
+
 services:
   sql:
+    networks: [ledger]
     image: mcr.microsoft.com/mssql/server:2022-latest
     platform: linux/amd64
     environment:
@@ -15,6 +25,7 @@ services:
       retries: 45
       start_period: 20s
   sql-init:
+    networks: [ledger]
     image: mcr.microsoft.com/mssql/server:2022-latest
     platform: linux/amd64
     depends_on:
@@ -26,6 +37,7 @@ services:
     volumes: ["./database:/database:ro"]
     entrypoint: ["/bin/sh","/database/init.sh"]
   rail:
+    networks: [ledger]
     image: banklab-app:local
     build: ./backend
     depends_on:
@@ -34,15 +46,18 @@ services:
       LabRole: Rail
       ConnectionStrings__Lab: "Server=sql;Database=RailLab;User ID=lab_rail;Password=${RAIL_APP_PASSWORD:-BankRail_Local_2026!};Encrypt=True;TrustServerCertificate=True"
   bank:
+    networks: [api, ledger, identity]
     image: banklab-app:local
     build: ./backend
     depends_on:
       sql-init: {condition: service_completed_successfully}
       rail: {condition: service_started}
     environment:
+      <<: *bank-auth
       RailUrl: http://rail:8080
       ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_Local_2026!};Encrypt=True;TrustServerCertificate=True"
   worker:
+    networks: [ledger]
     deploy: {replicas: 2}
     image: banklab-app:local
     depends_on:
@@ -53,10 +68,34 @@ services:
       LabRole: Worker
       RailUrl: http://rail:8080
       ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_Local_2026!};Encrypt=True;TrustServerCertificate=True"
+  bank-rust:
+    networks: [api, ledger, identity]
+    build: ./backend-rust
+    depends_on:
+      sql-init: {condition: service_completed_successfully}
+      rail: {condition: service_started}
+    environment:
+      <<: *bank-auth
+      BANK_SQL_CONNECTION: "Server=tcp:sql,1433;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_Local_2026!};Encrypt=True;TrustServerCertificate=True"
+      BANK_RAIL_URL: http://rail:8080
   web:
+    networks: [api]
     build: ./frontend
+    environment:
+      LAB_KEYCLOAK_PORT: "${LAB_KEYCLOAK_PORT:-8190}"
     depends_on:
       bank: {condition: service_started}
-    ports: ["127.0.0.1:8081:8080"]
+      bank-rust: {condition: service_started}
+    ports:
+      - "127.0.0.1:${BANK_COMPARE_PORT:-8081}:8080"
+      - "127.0.0.1:${BANK_DOTNET_PORT:-8082}:8082"
+      - "127.0.0.1:${BANK_RUST_PORT:-8083}:8083"
 volumes:
   bank-data:
+networks:
+  identity:
+    name: architecture-identity
+    external: true
+  api:
+  ledger:
+    internal: true

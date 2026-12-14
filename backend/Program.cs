@@ -19,6 +19,8 @@ builder.Services.AddControllers()
         parts.FeatureProviders.Add(new RoleControllerFeature(role == "Rail" ? typeof(RailController)
             : role == "Bank" ? typeof(BankController) : typeof(void))));
 
+if (role == "Bank") builder.Services.AddBankAuthentication(builder.Configuration);
+
 if (role == "Rail")
 {
     builder.Services.AddSingleton<RailStore>();
@@ -37,12 +39,22 @@ else
 
 var app = builder.Build();
 app.UseExceptionHandler();
+if (role == "Bank") app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Bank-Engine"] = "dotnet";
+    await next();
+});
 app.MapHealthChecks("/health/live", new HealthCheckOptions { Predicate = _ => false, ResponseWriter = WriteHealth });
 app.MapHealthChecks("/health/ready", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains("ready"),
     ResponseWriter = WriteHealth
 });
+if (role == "Bank")
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+}
 app.MapControllers();
 app.Run();
 

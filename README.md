@@ -1,6 +1,6 @@
 # Bank Architecture Lab
 
-A full-stack learning application: **React**, **ASP.NET Core 10**, **SQL Server**,
+A full-stack learning application: **React**, **ASP.NET Core 10**, **Rust/Axum**, **SQL Server**,
 and a separate simulated payment-rail service. No real money moves. It is not
 registered or certified for any payment scheme.
 
@@ -10,12 +10,44 @@ Requires Docker with Compose v2. SQL Server’s Linux image targets x86-64.
 On Apple Silicon, the SQL container requests amd64 emulation; if your Docker
 setup cannot run it, use an x86-64 machine.
 
+Start the **shared** identity hub once, from the Booking Architecture Lab
+checkout. This creates the `architecture-identity` Docker network and runs
+the single Keycloak instance used by both labs.
+
 ```sh
+# In Booking Architecture Lab:
+node scripts/setup-auth.mjs
+docker compose -f identity.compose.yaml up -d
+
+# In Bank Architecture Lab:
 docker compose up --build -d
 docker compose logs -f bank
 ```
 
-Open [http://localhost:8080](http://localhost:8080) after the containers start.
+If updating a Bank Lab that previously ran its own Keycloak, use
+`docker compose up --build -d --remove-orphans` in Bank to stop the old container
+without deleting its volume. The shared realm preserves the demo subject IDs;
+custom users from the old realm require an explicit account mapping.
+
+Open the same React UI in any of these modes:
+
+| URL | Request routing |
+| --- | --- |
+| [localhost:8081](http://localhost:8081) | Either API with automatic failover |
+| [localhost:8082](http://localhost:8082) | ASP.NET Core API only |
+| [localhost:8083](http://localhost:8083) | Rust/Axum API only |
+
+Choose **Sign in** as `bank-demo` with `BANK_DEMO_PASSWORD` from the Booking
+checkout's generated `.env`. The existing Alice and Bob seed accounts belong to
+that identity. Use `bank-other` with `BANK_OTHER_PASSWORD` to start with a
+separate account list. Enter a known account number to send to another user;
+the sender does not get access to that account's balance or unrelated transfers.
+These are disposable demo credentials, not real bank identities.
+
+All three views share the same accounts, transfer references and ledger.
+The `X-Bank-Engine` response header identifies the API that handled the request.
+The reverse proxy will not automatically replay a write it already forwarded;
+retry an uncertain transfer using its original idempotency key.
 Create as many named test accounts as you need with distinct, generated numeric
 account numbers and simulated opening balances. Select a sender and recipient,
 then use the separate buttons for **normal**, **rejected**, **late settlement**,
@@ -25,43 +57,87 @@ an amount exceeding half the available balance to see one rejected.
 A settled transfer has a separate **Simulate return** button on its row.
 
 ```sh
-# End-to-end test, requires Node 22+ and a fresh demo database:
-node tests/smoke.mjs
+# End-to-end test, requires Node 22+, Chromium and a fresh demo database:
+npm ci --prefix frontend
+npx --prefix frontend playwright install chromium
+# Point to the Booking checkout's generated identity credentials.
+node --env-file ../booking-architecture-lab/.env tests/smoke.mjs
+# Optional: stop/restart each bank API to verify nginx failover (interrupts the pinned ports):
+node tests/failover.mjs
 
 # Stop and retain demo data:
 docker compose down
 
-# Reset only this lab's data, including all its transactions:
+# Delete this lab's transactions. Shared Keycloak and its users are unaffected:
 docker compose down -v
 ```
 
 The seeded demo accounts are Alice (€500) and Bob (€200). Docker publishes only
-the web container on loopback; nginx proxies API calls to the private backend.
+the web container on loopback; nginx proxies API calls to the private backends.
 The bank and rail use different SQL users scoped to their respective databases.
 Only the bootstrap container uses the administrator login. See `.env.example`
 for local defaults; configure overrides before creating the SQL volume.
 These are lab credentials and trust settings, not production secret handling.
 
+## Identity and access
+
+- The shared Keycloak hub is available on [localhost:8190](http://localhost:8190)
+  by default. Both Bank APIs trust the `architecture-labs` realm and fetch signing
+  keys over the external `architecture-identity` network at `lab-keycloak:8080`.
+  If you change the hub port, set the same `LAB_KEYCLOAK_PORT` in Bank's `.env`.
+  The browser learns the port at container startup, without a frontend rebuild.
+- The public `bank-web` client uses Authorization Code + PKCE (S256). Access and
+  refresh tokens stay in the adapter's memory; no token is written to browser storage.
+- Both APIs validate the same issuer, RS256 signature, expiry, `bank-api` audience,
+  and approved client. The APIs ignore request-supplied owner IDs and derive
+  the owner from the verified subject or service client. Account listings and
+  journal rows are scoped by owner; only a sender may return their transfer.
+  Duplicate requests are scoped to the verified owner and work across both APIs.
+- The separate confidential `bank-integration` client gets a token via
+  `client_credentials` for service-owned sandbox accounts. The `bank-readonly`
+  client can only list or read its own accounts. Neither service can read or
+  spend from a human-owned wallet. The relay has no public port, cannot be
+  reached on the web network, and is not a consumer of browser tokens.
+- Configure demo users and test service secrets in the shared identity project's
+  environment before its first realm import. On an existing hub, rotate credentials
+  in Keycloak rather than expecting startup import to overwrite persisted values.
+  Bank's historical realm export is only a reference, never mounted or loaded by Bank
+  Compose. Preserve the shared identity volume to keep each subject's ownership stable.
+  Legacy unauthenticated custom wallets are preserved but remain unassigned until
+  the operator explicitly decides who owns them.
+- Use TLS, a production Keycloak datastore, rotated secrets and real user
+  provisioning before exposing this architecture off a local demo machine.
+  The local simulation still has no real banking, payments or identity data.
+
 ## Architecture and technology choice
 
 ```text
-Browser (React) ── HTTP /api ─► ASP.NET Core bank API ───► BankLab
-                                                         ▲
-                                 ASP.NET Core worker(s) ─┘
-                                           │
-                                           └─ HTTP ─► ASP.NET Core rail API ─► RailLab
+Browser (React) → nginx → .NET bank API ─┐
+                        → Rust bank API ─┼→ BankLab (shared SQL Server)
+                                         │
+                       .NET worker(s) ──┘
+                            └─ HTTP → simulated .NET rail → RailLab
 ```
 
 Bank authorizations, holds, and ledger changes stay in a single SQL transaction. External calls run
 outside the transaction and use stable references. The API, worker, and simulated rail use the same
 image with different runtime roles; each role registers only its own routes. Workers can be scaled
-independently, e.g. `docker compose up -d --scale worker=2`. CI runs the Docker test with two workers.
+independently, e.g. `docker compose up -d --scale worker=2`. CI checks the images
+and Compose configuration. The full browser, SQL Server and failover suites run
+against the shared identity hub with the local commands above.
 The rail and the bank have separate databases and service credentials, on one local SQL Server instance.
+The Rust API talks directly to SQL Server via Tiberius and directly to the simulator for returns.
+It does not call the .NET bank API. Both APIs invoke the same stored procedures for guarded
+transfer creation and ledger updates. The dedicated .NET worker processes the shared outbox
+for either API; stopping the .NET **API** does not stop that worker or the simulated rail.
+HTTP API failover is not SQL Server or rail high availability.
 
 | Code | Responsibility |
 | --- | --- |
 | `backend/Banking/BankController.cs` | Bank API, validation and HTTP responses |
-| `backend/Banking/BankStore.cs` | Transactional holds, transfer state, journal |
+| `backend/Banking/BankStore.cs` | .NET SQL adapter |
+| `backend-rust/src/` | Axum HTTP routes, pooled SQL Server adapter, simulated rail client |
+| `database/schema.sql` | Shared atomic transfer and ledger write procedures |
 | `backend/Banking/BankWorkQueue.cs` | Bounded SQL leases, deadlines and retry scheduling |
 | `backend/Banking/PaymentWorker.cs` | Parallel dispatch and reconciliation |
 | `backend/PaymentRail/RailController.cs` | Simulator API, isolated from bank routes |
@@ -126,11 +202,16 @@ transfer still exercises the workflow without moving cash between rail accounts.
 ## HTTP example
 
 ```sh
-curl -i http://localhost:8080/api/transfers \
+curl -i http://localhost:8081/api/transfers \
+  -H "Authorization: Bearer $BANK_ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: 073d5a28-4bfc-471a-9b22-5929b753f76d' \
   -d '{"amount":10000,"mode":"normal","fromAccount":100000000001,"toAccount":200000000001}'
 ```
+
+Set `BANK_ACCESS_TOKEN` to an access token from the bank realm and use account
+numbers belonging to that identity for the source. The preseeded account numbers in
+this example belong to the human demo user. Do not copy real tokens into source control.
 
 Amounts are integer euro cents. A `202` response means the transfer was
 queued locally, not that the rail settled it. Follow the `Location` header

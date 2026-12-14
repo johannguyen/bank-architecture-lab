@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-const base=process.env.BANK_URL||'http://127.0.0.1:8080';
+import {humanSession,securedFetch} from './auth-session.mjs';
+const base=process.env.BANK_URL||'http://127.0.0.1:8082';
+const session=await humanSession(base);
+const fetch=securedFetch(session.access);
 const pause=(n)=>new Promise(r=>setTimeout(r,n));
 async function get(path){const r=await fetch(base+path);assert.equal(r.status,200);return r.json();}
 async function until(getter,predicate,timeout=30000){
@@ -96,3 +99,5 @@ assert.equal((await get('/api/accounts/'+target.accountNumber)).available,30500)
 for (const [,p] of opposite)
   assert.equal((await dashboard()).journal.filter(x=>x.transferId===p.id).length,2);
 console.log('PASS: paging and exactly-once posting for opposite-direction transfers.');
+
+if (!process.env.BANK_URL) await (await import('./dual-backend.mjs')).runDualBackendChecks(session);
