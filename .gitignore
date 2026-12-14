@@ -4,3 +4,6 @@ bin/
 obj/
 .env
 *.user
+
+# Local Rust builds
+target/

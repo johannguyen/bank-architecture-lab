@@ -7,12 +7,12 @@ import {TransferTable} from './transfers/TransferTable';
 import {sendTransfer} from './transfers/transferApi';
 import {LedgerTable} from './ledger/LedgerTable';
 
-const retryKey='bank-transfer-retry-v2';
-const raceRecoveryKey='bank-race-recovery-v2';
 const codes=new Set(['normal','late','reject']);
 const sameRequest=(a,b)=>a.fromAccount===b.fromAccount&&a.toAccount===b.toAccount&&a.amount===b.amount&&a.mode===b.mode;
 
-export function App(){
+export function App({subject,signOut}){
+  const retryKey='bank-transfer-retry-v3:'+subject;
+  const raceRecoveryKey='bank-race-recovery-v3:'+subject;
   const [dash,setDash]=useState(null), [busy,setBusy]=useState(false), [offline,setOffline]=useState(false);
   const [action,setAction]=useState(''), [failed,setFailed]=useState('');
   const pending=useRef(null), inFlight=useRef(false);
@@ -26,7 +26,7 @@ export function App(){
     }
     refresh();
     return ()=>{alive=false;clearTimeout(timer);};
-  },[]);
+  },[retryKey]);
   function storeAttempt(value){
     pending.current=value;
     if(value) sessionStorage.setItem(retryKey,JSON.stringify(value));
@@ -89,7 +89,8 @@ export function App(){
   });
   return <main>
     <header><span className="tag">SYSTEM DESIGN LAB</span><h1>Bank transfer console</h1>
-      <p>Create test accounts and follow their simulated payments from reservation to settlement.</p></header>
+      <p>Create test accounts and follow their simulated payments from reservation to settlement.</p>
+      <button type="button" className="secondary" onClick={signOut}>Sign out</button></header>
     {offline&&<p role="alert" className="error">API unavailable. Displayed data may be stale.</p>}
     <AccountCards dash={dash}/>
     <AccountForm {...{create,offline,busy}}/>

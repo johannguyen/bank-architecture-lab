@@ -1,0 +1,232 @@
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    api::App,
+    auth::Caller,
+    database::{Db, DbError},
+};
+
+type Result = std::result::Result<Response, IntentError>;
+
+struct IntentError(StatusCode, &'static str);
+
+impl IntoResponse for IntentError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({"error":self.1}))).into_response()
+    }
+}
+
+impl From<DbError> for IntentError {
+    fn from(error: DbError) -> Self {
+        tracing::error!(%error, "Payment intent database operation failed");
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Payment lookup or update failed.",
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewIntent {
+    amount: i64,
+    currency: String,
+    booking_reference: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Approval {
+    from_account: i64,
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/payment-intents", post(create))
+        .route("/api/payment-intents/{id}", get(details))
+        .route("/api/payment-intents/{id}/authorize", post(approve))
+        .route("/api/payment-intents/{id}/decline", post(decline))
+}
+
+fn not_found() -> IntentError {
+    IntentError(StatusCode::NOT_FOUND, "Payment request not found.")
+}
+
+fn forbidden() -> IntentError {
+    IntentError(StatusCode::FORBIDDEN, "Bank operation not permitted.")
+}
+
+async fn read(
+    db: &Db,
+    id: Uuid,
+    owner: &str,
+    human: bool,
+) -> std::result::Result<Option<Value>, DbError> {
+    let row = db
+        .get()
+        .await?
+        .query(
+            "EXEC dbo.ReadPaymentIntent @P1,@P2,@P3",
+            &[&id, &owner, &human],
+        )
+        .await?
+        .into_row()
+        .await?;
+    if let Some(raw) = row.as_ref().and_then(|r| r.get::<&str, _>(0)) {
+        return Ok(Some(serde_json::from_str(raw)?));
+    }
+    Ok(None)
+}
+
+async fn details(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result {
+    caller.require("intents:read").map_err(|_| forbidden())?;
+    let human = caller.owner.starts_with("user:");
+    let payload = read(&app.db, id, &caller.owner, human)
+        .await?
+        .ok_or_else(not_found)?;
+    Ok(([("cache-control", "no-store")], Json(payload)).into_response())
+}
+
+async fn create(
+    State(app): State<App>,
+    caller: Caller,
+    headers: HeaderMap,
+    Json(data): Json<NewIntent>,
+) -> Result {
+    if caller.owner != "service:booking-checkout" {
+        return Err(forbidden());
+    }
+    caller.require("intents:create").map_err(|_| forbidden())?;
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .filter(|v| !v.is_nil());
+    let Some(key) = key.filter(|_| {
+        !data.booking_reference.is_nil()
+            && data.currency == "EUR"
+            && (1..=100_000_000).contains(&data.amount)
+    }) else {
+        return Err(IntentError(
+            StatusCode::BAD_REQUEST,
+            "A booking UUID, idempotency UUID, integer cents and EUR are required.",
+        ));
+    };
+    let (status, id) = {
+        let mut conn = app
+            .db
+            .get()
+            .await
+            .map_err(|e| IntentError::from(Box::new(e) as DbError))?;
+        let row = conn
+            .query(
+                "EXEC dbo.CreatePaymentIntent @P1,@P2,@P3,@P4,@P5",
+                &[
+                    &key,
+                    &data.amount,
+                    &data.currency,
+                    &data.booking_reference,
+                    &caller.owner,
+                ],
+            )
+            .await
+            .map_err(|e| IntentError::from(Box::new(e) as DbError))?
+            .into_row()
+            .await
+            .map_err(|e| IntentError::from(Box::new(e) as DbError))?
+            .ok_or(IntentError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Payment creation returned no result.",
+            ))?;
+        (row.get::<i32, _>(0), row.get::<Uuid, _>(1))
+    };
+    if status == Some(409) {
+        return Err(IntentError(
+            StatusCode::CONFLICT,
+            "This key is bound to another payment request.",
+        ));
+    }
+    let id = id.ok_or_else(not_found)?;
+    let payload = read(&app.db, id, &caller.owner, false)
+        .await?
+        .ok_or_else(not_found)?;
+    let code = if status == Some(201) {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        code,
+        [("location", format!("/api/payment-intents/{id}"))],
+        Json(payload),
+    )
+        .into_response())
+}
+
+async fn approve(
+    State(app): State<App>,
+    caller: Caller,
+    Path(id): Path<Uuid>,
+    Json(approval): Json<Approval>,
+) -> Result {
+    if approval.from_account <= 0 {
+        return Err(IntentError(
+            StatusCode::BAD_REQUEST,
+            "Choose a source account.",
+        ));
+    }
+    decide(app, caller, id, approval.from_account, false).await
+}
+
+async fn decline(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result {
+    decide(app, caller, id, 0, true).await
+}
+
+async fn decide(app: App, caller: Caller, id: Uuid, source: i64, decline: bool) -> Result {
+    if !caller.owner.starts_with("user:") {
+        return Err(forbidden());
+    }
+    caller
+        .require("intents:authorize")
+        .map_err(|_| forbidden())?;
+    let (status, error) = {
+        let mut conn = app
+            .db
+            .get()
+            .await
+            .map_err(|e| IntentError::from(Box::new(e) as DbError))?;
+        let row = conn
+            .query(
+                "EXEC dbo.DecidePaymentIntent @P1,@P2,@P3,@P4",
+                &[&id, &caller.owner, &source, &decline],
+            )
+            .await
+            .map_err(|e| IntentError::from(Box::new(e) as DbError))?
+            .into_row()
+            .await
+            .map_err(|e| IntentError::from(Box::new(e) as DbError))?
+            .ok_or(IntentError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Payment decision returned no result.",
+            ))?;
+        (
+            row.get::<i32, _>(0),
+            row.get::<&str, _>(1).map(str::to_owned),
+        )
+    };
+    match status {
+        Some(404)=>Err(not_found()),
+        Some(409)=>Ok((StatusCode::CONFLICT,Json(json!({"error":error.unwrap_or_else(||"Payment approval could not be completed.".into())}))).into_response()),
+        Some(200)=>Ok(Json(read(&app.db,id,&caller.owner,true).await?.ok_or_else(not_found)?).into_response()),
+        _=>Err(IntentError(StatusCode::INTERNAL_SERVER_ERROR,"Unrecognized payment decision result.")),
+    }
+}
