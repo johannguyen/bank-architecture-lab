@@ -111,11 +111,13 @@ public sealed class MerchantPortalController : ControllerBase
         catch (MerchantIdentityConflict ex)
         {
             await MarkFailed(actor, lease);
+            log.LogWarning("Merchant credential ownership check failed.");
             return Conflict(new { error = ex.Message });
         }
         catch (SqlException ex) when (ex.Number is >= 51020 and <= 51027)
         {
             await MarkFailed(actor, lease);
+            log.LogWarning("Merchant ledger registration rejected with code {Code}.", ex.Number);
             return Conflict(new { error = "This approved client, receiving account, or return URI cannot be registered." });
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or SqlException or InvalidOperationException or OperationCanceledException)

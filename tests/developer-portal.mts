@@ -34,7 +34,11 @@ function request(base:string,path:string,token:string,body?:object) {
   });
 }
 async function read<T>(r:Response):Promise<T> {
-  assert(r.ok,`Unexpected response: HTTP ${r.status} at ${new URL(r.url).pathname}`);
+  if (!r.ok) {
+    const problem=await r.json().catch(()=>({})) as {error?:unknown;title?:unknown};
+    const message = typeof problem.error==="string"?problem.error:typeof problem.title==="string"?problem.title:"";
+    assert.fail(`Unexpected HTTP ${r.status} at ${new URL(r.url).pathname}${message ? ": "+message.slice(0,200) : ""}`);
+  }
   return r.json();
 }
 function forbid(r:Response) {

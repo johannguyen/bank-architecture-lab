@@ -72,8 +72,11 @@ public sealed class MerchantProvisioner(HttpClient client, IConfiguration config
             if (!create) return null;
             throw new HttpRequestException("The enrolled merchant client is not available.");
         }
-        if (match.Id == Guid.Empty || match.Attributes is null ||
-            !match.Attributes.TryGetValue(Marker, out var owner) || owner != lease.Id.ToString("D"))
+        if (match.Id == Guid.Empty) throw new MerchantIdentityConflict("The enrolled identity was missing its Bank client identifier.");
+        using var detail = await Send(admin, HttpMethod.Get, $"clients/{match.Id:D}", null, token);
+        var registered = await detail.Content.ReadFromJsonAsync<ClientReply>(Json, token);
+        if (registered is null || registered.Id != match.Id || registered.ClientId != lease.ClientId || registered.Attributes is null ||
+            !registered.Attributes.TryGetValue(Marker, out var owner) || owner != lease.Id.ToString("D"))
             throw new MerchantIdentityConflict("The client ID is already registered outside this application.");
         return match.Id;
     }
