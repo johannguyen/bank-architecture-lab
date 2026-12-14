@@ -44,11 +44,12 @@ public sealed partial class BankStore(SqlDatabase db)
         Query(c, null, AccountColumns + " WHERE OwnerKey=@owner AND AccountNumber>@after ORDER BY AccountNumber OFFSET 0 ROWS FETCH NEXT @take ROWS ONLY",
             ReadAccount, ct, ("@after", after), ("@take", take),("@owner",owner)), ct);
 
-    public Task<object> Dashboard(string owner, CancellationToken ct) => db.Use<object>(async c => new
+    public Task<object> Dashboard(string owner, bool includeJournal, CancellationToken ct) => db.Use<object>(async c =>
     {
-        accounts = await Query(c,null,AccountColumns+" WHERE OwnerKey=@owner ORDER BY AccountNumber",ReadAccount,ct,("@owner",owner)),
-        transfers = await Query(c,null,TransferColumns + " WHERE a.OwnerKey=@owner OR b.OwnerKey=@owner ORDER BY t.CreatedAt DESC OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY",ReadTransfer,ct,("@owner",owner)),
-        journal = await Query(c,null, """
+        var accounts = await Query(c,null,AccountColumns+" WHERE OwnerKey=@owner ORDER BY AccountNumber",ReadAccount,ct,("@owner",owner));
+        var transfers = await Query(c,null,TransferColumns + " WHERE a.OwnerKey=@owner OR b.OwnerKey=@owner ORDER BY t.CreatedAt DESC OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY",ReadTransfer,ct,("@owner",owner));
+        if (!includeJournal) return new { accounts, transfers };
+        var journal = await Query(c,null, """
             SELECT TOP (100) j.TransferId,j.Kind,j.Debit,j.Credit,j.Amount
             FROM dbo.Journal j JOIN dbo.Transfers t ON t.Id=j.TransferId
             JOIN dbo.Accounts a ON a.Id=t.FromId JOIN dbo.Accounts b ON b.Id=t.ToId
@@ -56,7 +57,8 @@ public sealed partial class BankStore(SqlDatabase db)
                OR (b.OwnerKey=@owner AND j.Kind IN ('Incoming','ReturnDebit'))
             ORDER BY j.Number DESC
             """, r => new { transferId=r.GetGuid(0), kind=r.GetString(1), debit=r.GetString(2),
-            credit=r.GetString(3), amount=r.GetInt64(4) },ct,("@owner",owner))
+            credit=r.GetString(3), amount=r.GetInt64(4) },ct,("@owner",owner));
+        return new { accounts, transfers, journal };
     },ct);
 
     public Task<CreateResult> Create(Guid key, TransferRequest request, string owner, CancellationToken ct) =>

@@ -5,7 +5,7 @@ const defaultConfig: PublicAuthConfig = {url:'http://localhost:8191',realm:'bank
 
 const callback = () => {
   const path=window.location.pathname.replace(/\/$/,'');
-  return window.location.origin+(path==='/approve-payment'||path==='/developers'?path:'/');
+  return window.location.origin+(path==='/approve-payment'||path==='/developers'||path==='/admin/simulation'?path:'/');
 };
 let provider: Keycloak | undefined;
 let initialized: Promise<boolean> | undefined;

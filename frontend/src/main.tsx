@@ -1,6 +1,7 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {App} from './App';
+import {BankIcon} from './banking/CustomerViews';
 import {DeveloperPortal} from './developers/Portal';
 import {HostedPayment} from './HostedPayment';
 import {currentSubject,initializeAuth,login,logout,onSessionExpired} from './auth';
@@ -13,6 +14,7 @@ const root=createRoot(mount);
 const paymentKey='bank-oidc-return-payment';
 const initialUrl=new URL(window.location.href);
 const isDeveloper=/^\/developers\/?$/.test(initialUrl.pathname);
+const isSimulation=/^\/admin\/simulation\/?$/.test(initialUrl.pathname);
 const isPaymentPath=initialUrl.pathname==='/approve-payment';
 const oauthResult=initialUrl.searchParams.has('code')||
   new URLSearchParams(initialUrl.hash.slice(1)).has('code');
@@ -27,13 +29,13 @@ try {
 const isPayment=isPaymentPath||validId(paymentId);
 
 function showLogin(error?: string) {
-  root.render(<main><header><h1>{isPayment?'Sign in to approve payment':isDeveloper?'Developer portal':'Bank Architecture Lab'}</h1></header>
-    <section className="panel">
-      {error && <p role="alert" className="error">{error}</p>}
-      {isDeveloper&&<p>Sign in with your Bank identity to manage sandbox applications.</p>}
-      <button onClick={()=>void login().catch(()=>showLogin('Could not reach sign-in. Try again.'))}>Sign in</button>
-    </section>
-  </main>);
+  root.render(<div className="bank-login"><section className="bank-login-box">
+      <span className="brand-mark"><BankIcon name="bank"/></span>
+      <h1>{isPayment?'Approve payment':isDeveloper?'Developer portal':'Sign in to Bank'}</h1>
+      {error && <p role="alert" className="bank-alert">{error}</p>}
+      <button className="bank-primary" onClick={()=>void login().catch(()=>showLogin('Could not reach sign-in. Try again.'))}>Sign in</button>
+      {!isDeveloper&&!isPayment&&<a className="bank-login-extra" href="/developers">Developer portal <BankIcon name="next"/></a>}
+    </section></div>);
 }
 
 root.render(<main><p role="status">Connecting to sign-in…</p></main>);
@@ -54,5 +56,5 @@ initializeAuth().then(authenticated=>{
     root.render(<DeveloperPortal signOut={()=>void logout()}/>);
     return;
   }
-  root.render(<App subject={currentSubject()} signOut={()=>void logout()}/>);
+  root.render(<App simulation={isSimulation} subject={currentSubject()} signOut={()=>void logout()}/>);
 }).catch(()=>showLogin('Could not reach sign-in. Try again.'));

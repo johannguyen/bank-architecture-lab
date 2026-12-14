@@ -241,7 +241,7 @@ impl Auth {
 
 impl Caller {
     pub fn require(&self, permission: &str) -> Result<(), Rejection> {
-        let role = if matches!(permission, "developer" | "merchant-operator") {
+        let role = if matches!(permission, "developer" | "merchant-operator" | "simulation-admin") {
             if !self.human {
                 return Err(Rejection(StatusCode::FORBIDDEN));
             }

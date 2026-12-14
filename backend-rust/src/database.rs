@@ -82,7 +82,7 @@ pub async fn find(
         .map(transfer))
 }
 
-pub async fn dashboard(db: &Db, owner: &str) -> Result<Value, DbError> {
+pub async fn dashboard(db: &Db, owner: &str, include_journal: bool) -> Result<Value, DbError> {
     let mut conn = db.get().await?;
     let accounts: Vec<Account> = conn
         .query(
@@ -105,6 +105,9 @@ pub async fn dashboard(db: &Db, owner: &str) -> Result<Value, DbError> {
         .into_iter()
         .map(transfer)
         .collect();
+    if !include_journal {
+        return Ok(json!({"accounts":accounts,"transfers":transfers}));
+    }
     let journal: Vec<_> = conn
         .query(
             "SELECT TOP (100) j.TransferId,j.Kind,j.Debit,j.Credit,j.Amount

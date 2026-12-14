@@ -20,6 +20,7 @@ public static class BankAuthentication
     public const string IntentAuthorize = "intents:authorize";
     public const string Developer = "developer";
     public const string MerchantOperator = "merchant-operator";
+    public const string SimulationAdmin = "simulation-admin";
     private const string MerchantClaim = "bank_dynamic_merchant";
     private static readonly HashSet<string> MerchantScopes =
         new([IntentCreate, IntentRead, IntentRefund, IntentPayout], StringComparer.Ordinal);
@@ -131,7 +132,8 @@ public static class BankAuthentication
             .AddPolicy(IntentPayout, Checkout(IntentPayout))
             .AddPolicy(IntentAuthorize, HumanRole("customer"))
             .AddPolicy(Developer, HumanRole(Developer))
-            .AddPolicy(MerchantOperator, HumanRole(MerchantOperator));
+            .AddPolicy(MerchantOperator, HumanRole(MerchantOperator))
+            .AddPolicy(SimulationAdmin, HumanRole(SimulationAdmin));
 
         Action<AuthorizationPolicyBuilder> HumanRole(string role) => builder => builder.RequireAuthenticatedUser()
             .RequireAssertion(c => c.User.FindFirst("azp")?.Value == customer

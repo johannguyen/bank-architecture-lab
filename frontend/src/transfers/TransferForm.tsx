@@ -1,7 +1,8 @@
 import React,{useState} from 'react';
 import {parseCents} from '../format';
+import type {Scenario,TransferDetails} from '../banking/CustomerViews';
 
-const scenarios=[
+const scenarios: [Scenario,string][]=[
   ['normal','Send normally'],
   ['reject','Simulate rejection'],
   ['late','Simulate late settlement'],
@@ -9,17 +10,17 @@ const scenarios=[
   ['duplicate','Simulate duplicate submission'],
   ['race','Simulate competing transfers']
 ];
-export function TransferForm({accounts,run,offline,busy}){
+export function TransferForm({accounts,run,offline,busy}:{accounts:{id:string;name:string;accountNumber:number}[];run:(details:TransferDetails,scenario:Scenario)=>Promise<boolean>;offline:boolean;busy:boolean}){
   const [from,setFrom]=useState(''), [to,setTo]=useState('200000000001'), [amount,setAmount]=useState('100.00');
   const [error,setError]=useState('');
-  function trigger(scenario){
+  function trigger(scenario:Scenario){
     const cents=parseCents(amount);
     const source=from || String(accounts[0]?.accountNumber??'');
     if(!cents||!source||!/^\d+$/.test(to)||source===to||!Number.isSafeInteger(Number(to))){setError('Choose two different accounts and enter a positive amount.');return;}
     setError('');
     run({amount:cents,fromAccount:Number(source),toAccount:Number(to)},scenario);
   }
-  return <section className="panel"><h2>Transfer between test accounts</h2>
+  return <section className="panel"><h2>Transfer scenarios</h2>
     <form onSubmit={e=>{e.preventDefault();trigger('normal');}}>
       <label>From<select value={from || String(accounts[0]?.accountNumber??'')} onChange={e=>setFrom(e.target.value)}>
         {accounts.map(a=><option key={a.id} value={a.accountNumber}>{a.name} · {a.accountNumber}</option>)}</select></label>
@@ -33,7 +34,6 @@ export function TransferForm({accounts,run,offline,busy}){
           onClick={code==='normal'?undefined:()=>trigger(code)}>{label}</button>)}
       </div>
     </form>
-    <small>Competing transfers use two different request IDs. Both can succeed if there are enough funds. Returns are on the transfer rows.</small>
     {error&&<p role="alert" className="error">{error}</p>}
   </section>;
 }

@@ -295,3 +295,8 @@ node --env-file=.env tests/money-movement.mjs
 Use the [Bank Developer Portal](docs/developer-portal.md) to submit an application for review and issue its client credentials.
 
 [Register Booking or a new merchant](docs/register-a-merchant.md) explains how Bank issues private credentials, how the merchant configures its own service, and how to verify the receiving account.
+
+
+### Simulation administration
+
+The customer app is at `http://localhost:8081/`. Open `http://localhost:8081/admin/simulation` separately for the demo controls and raw journal. Bank’s local `bank-demo` login is assigned the `simulation-admin` role on the Bank API; ordinary demo customers (such as `user1`) and merchant credentials cannot read this page’s data. The journal is limited to the administrator’s own demo transfers. Standard payments and Booking payouts do not require this role.

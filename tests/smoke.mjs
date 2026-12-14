@@ -17,7 +17,7 @@ async function submit(amount,mode,key=randomUUID(),extras={}){
     body:JSON.stringify({amount,mode,fromAccount:extras.from??100000000001,toAccount:extras.to??200000000001})});
   return [r.status,await r.json()];
 }
-const dashboard=()=>get('/api/dashboard');
+const dashboard=()=>get('/api/admin/simulation');
 const waitState=(id,state)=>until(()=>get('/api/transfers/'+id),p=>p.state===state);
 const account=(d,id)=>d.accounts.find(x=>x.id===id);
 await until(()=>get('/health/ready'),x=>x.status==='ok',120000);
