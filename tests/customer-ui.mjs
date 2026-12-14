@@ -33,8 +33,10 @@ try {
   assert.equal(await page.getByRole('heading',{name:'Double-entry journal',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Simulation',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Simulate rejection',exact:true}).count(),0);
-  await page.setViewportSize({width:390,height:844});
-  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Mobile layout overflows.');
+  for(const width of [320,390]){
+    await page.setViewportSize({width,height:844});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Mobile layout overflows at '+width);
+  }
   await page.getByRole('button',{name:'Activity',exact:true}).click();
   await page.getByRole('heading',{name:'Activity',exact:true}).waitFor();
   await page.getByRole('searchbox',{name:'Search transfers'}).fill('missing-reference');
@@ -68,6 +70,12 @@ try {
     const dashboard=await fetch(endpoint+'/api/dashboard',{headers});
     assert.equal(dashboard.status,200);
     assert.equal('journal' in await dashboard.json(),false);
+    assert.equal((await fetch(endpoint+'/api/accounts',{method:'POST',
+      headers:{...headers,'content-type':'application/json'},
+      body:JSON.stringify({name:'Not allowed',bank:'A',startingAmount:0})})).status,403);
+    assert.equal((await fetch(endpoint+'/api/transfers',{method:'POST',
+      headers:{...headers,'content-type':'application/json','idempotency-key':'8d776ba0-6e2b-4acd-820d-e2a0385fe414'},
+      body:JSON.stringify({fromAccount:100000000001,toAccount:200000000001,amount:100,mode:'reject'})})).status,403);
   }
   console.log('PASS: desktop/mobile bank dashboard, normal transfer review and submission, activity search, separate simulator and keyboard close.');
 } finally {
