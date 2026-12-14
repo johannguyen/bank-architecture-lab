@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { type Application, type CredentialAction, type Credentials, type Profile, type Registration, credentialAction,
   getApplications, getProfile, register, review } from './api';
+import {BankIcon} from '../banking/BankIcon';
+import {BankShell} from '../banking/BankShell';
 import './portal.css';
 
 type Confirmation = { application: Application; action: CredentialAction | 'approve' | 'reject' };
@@ -101,22 +103,24 @@ export function DeveloperPortal({ signOut }: { signOut: () => void }) {
     : apps.filter(app => !profile?.operator || app.ownerUsername === profile.username);
   const canRotate = (app: Application) => app.credentialStatus==='Active'||app.credentialStatus==='RecoveryRequired';
   const waiting = apps.filter(app=>app.status==='Pending').length;
-  return <main className="developer-portal">
-    <div className="portal-nav">
-      <nav aria-label="Bank views"><a href="/">Bank console</a><a href="/developers" aria-current="page">Developers</a></nav>
-      <div>{profile && <span className="portal-user">{profile.username}</span>}<button type="button" className="secondary" onClick={()=>{setSecret(undefined);signOut();}}>Sign out</button></div>
-    </div>
-    <div className="portal-title"><h1>Developer portal</h1><span>Sandbox</span></div>
+  return <BankShell navLabel="Developer navigation" portal contentClass="developer-portal"
+    signOut={()=>{setSecret(undefined);signOut();}}
+    navigation={<>
+      {(!profile||profile.developer||!profile.operator)&&<button type="button" aria-current={!operatorView?'page':undefined}
+        onClick={()=>{setView('developer');setSecret(undefined);closeConfirm();}}><BankIcon name="code"/>Applications</button>}
+      {profile?.operator&&<button type="button" aria-current={operatorView?'page':undefined}
+        onClick={()=>{setView('operator');setSecret(undefined);closeConfirm();}}><BankIcon name="activity"/>Review queue</button>}
+    </>}>
+    <header className="bank-page-header portal-heading"><h1>Developer portal</h1>
+      <div className="portal-identity"><span className="portal-status">Sandbox</span>
+        {profile&&<span className="portal-user">{profile.username}</span>}</div>
+    </header>
     {issue && !confirm && <div role="alert" className="portal-error">{issue}</div>}
     {notice && <div role="status" className="portal-notice">{notice}</div>}
-    {!profile ? <section className="portal-panel">
-      {loading ? <p role="status">Loading developer access…</p> : <button type="button" className="secondary" onClick={refresh}>Retry</button>}
-    </section> : !profile.developer && !profile.operator ? <section className="portal-panel"><h2>Access required</h2><p>Your Bank identity does not have developer or operator access.</p></section> : <>
-      {profile.developer && profile.operator && <nav className="portal-switch" aria-label="Developer roles">
-        <button type="button" aria-pressed={!operatorView} onClick={()=>{setView('developer');setSecret(undefined);closeConfirm();}}>My applications</button>
-        <button type="button" aria-pressed={operatorView} onClick={()=>{setView('operator');setSecret(undefined);closeConfirm();}}>Review queue</button>
-      </nav>}
-      {!operatorView && profile.developer && <section className="portal-panel" aria-labelledby="registration-title">
+    {!profile ? <section className="bank-surface portal-panel">
+      {loading ? <p role="status">Loading developer access…</p> : <button type="button" className="bank-secondary" onClick={refresh}>Retry</button>}
+    </section> : !profile.developer && !profile.operator ? <section className="bank-surface portal-panel"><h2>Access required</h2><p>Your Bank identity does not have developer or operator access.</p></section> : <>
+      {!operatorView && profile.developer && <section className="bank-surface portal-panel" aria-labelledby="registration-title">
         <h2 id="registration-title">Register application</h2>
         <form className="portal-form" onSubmit={save}>
           <label>Application name <input required maxLength={80} value={form.name} onChange={event=>edit('name',event.target.value)} /></label>
@@ -127,24 +131,24 @@ export function DeveloperPortal({ signOut }: { signOut: () => void }) {
             value={form.receivingAccount} onChange={event=>edit('receivingAccount',event.target.value)} /></label>
           <label>Exact return URL <input required type="url" maxLength={500} placeholder="https://app.example/payment-return"
             value={form.returnUrl} onChange={event=>edit('returnUrl',event.target.value)} spellCheck={false} /></label>
-          <button type="submit" disabled={!!pending}>{pending === 'register' ? 'Submitting…' : 'Submit for review'}</button>
+          <button type="submit" className="bank-primary" disabled={!!pending}>{pending === 'register' ? 'Submitting…' : 'Submit for review'}</button>
         </form>
       </section>}
-      {confirm && <section className="portal-panel portal-confirm" ref={confirmationRef} tabIndex={-1} aria-labelledby="confirm-title">
+      {confirm && <section className="bank-surface portal-panel portal-confirm" ref={confirmationRef} tabIndex={-1} aria-labelledby="confirm-title">
         <h2 id="confirm-title">{confirm.action[0].toUpperCase()+confirm.action.slice(1)} {confirm.action==='approve'||confirm.action==='reject' ? 'application' : 'credential'}</h2>
         {issue && <div className="portal-error" role="alert">{issue}</div>}
         <p>{confirm.application.name}{confirm.action==='rotate' ? ' · Replaces the current secret.' : confirm.action==='revoke' ? ' · Disables this credential.' : ''}</p>
         <form className="portal-form" onSubmit={execute}>
           {confirm.action==='reject' && <label>Reason (optional) <input maxLength={200} value={reason} onChange={event=>setReason(event.target.value)} /></label>}
           <div className="portal-actions">
-            <button type="submit" disabled={!!pending}>{pending===confirm.action?'Working…':'Confirm'}</button>
-            <button type="button" className="secondary" onClick={closeConfirm} disabled={!!pending}>Back</button>
+            <button type="submit" className="bank-primary" disabled={!!pending}>{pending===confirm.action?'Working…':'Confirm'}</button>
+            <button type="button" className="bank-secondary" onClick={closeConfirm} disabled={!!pending}>Back</button>
           </div>
         </form>
       </section>}
-      {secret && !operatorView && <section className="portal-panel portal-credentials" aria-labelledby="credentials-title" ref={secretRef} tabIndex={-1}>
+      {secret && !operatorView && <section className="bank-surface portal-panel portal-credentials" aria-labelledby="credentials-title" ref={secretRef} tabIndex={-1}>
         <div className="portal-section-head"><h2 id="credentials-title">Client credentials</h2>
-          <button type="button" className="secondary" onClick={()=>{setSecret(undefined);setCopied('');}}>Hide credentials</button></div>
+          <button type="button" className="bank-secondary" onClick={()=>{setSecret(undefined);setCopied('');}}>Hide credentials</button></div>
         <p>Copy the secret now. It cannot be shown again. Keep it on your server.</p>
         <dl><dt>Client ID</dt><dd><code>{secret.clientId}</code></dd>
           <dt>Token endpoint</dt><dd><code>{secret.tokenEndpoint}</code></dd>
@@ -152,17 +156,17 @@ export function DeveloperPortal({ signOut }: { signOut: () => void }) {
           <dt>Return URL</dt><dd><code>{secret.returnUrl}</code></dd>
           <dt>Roles</dt><dd>{secret.roles.join(', ')}</dd></dl>
         <label className="secret-field">Client secret <textarea rows={2} readOnly value={secret.clientSecret} autoComplete="off" spellCheck={false} /></label>
-        <button type="button" onClick={async ()=>{
+        <button type="button" className="bank-primary" onClick={async ()=>{
           try { await navigator.clipboard.writeText(secret.clientSecret); setCopied('Secret copied.'); }
           catch { setCopied('Copy unavailable. Select and copy the secret manually.'); }
         }}>Copy secret</button>
         {copied && <span className="copy-result" role="status">{copied}</span>}
       </section>}
-      <section className="portal-panel" aria-labelledby="applications-title">
+      <section className="bank-surface portal-panel" aria-labelledby="applications-title">
         <div className="portal-section-head"><div><h2 id="applications-title">{operatorView?'Application review':'My applications'}</h2>
           {operatorView && <small>{waiting} pending</small>}</div>
-          <button type="button" className="secondary" disabled={loading || !!pending} onClick={refresh}>{loading?'Refreshing…':'Refresh'}</button></div>
-        {!visible.length && <p>{operatorView?'No applications to review.':'No applications yet.'}</p>}
+          <button type="button" className="bank-secondary" disabled={loading || !!pending} onClick={refresh}>{loading?'Refreshing…':'Refresh'}</button></div>
+        {!visible.length && <p className="portal-empty">{operatorView?'No applications to review.':'No applications yet.'}</p>}
         <ul className="portal-apps">{visible.map(app=><li key={app.id} className="portal-app">
           <div className="portal-section-head"><div><h3>{app.name}</h3><code>{app.clientId}</code></div>
             <span className={`portal-status status-${app.status.toLowerCase()}`}>{app.status}</span></div>
@@ -173,17 +177,17 @@ export function DeveloperPortal({ signOut }: { signOut: () => void }) {
             {app.reason && <><dt>Review note</dt><dd>{app.reason}</dd></>}
             {app.status==='Approved' && <><dt>Credential</dt><dd>{credentialLabel(app)}{app.issuedAt ? ' · '+date(app.issuedAt) : ''}</dd></>}</dl>
           {operatorView && app.status==='Pending' && <div className="portal-actions">
-            <button type="button" disabled={loading || !!pending} onClick={event=>ask(app,'approve',event.currentTarget)}>Approve</button>
-            <button type="button" className="secondary" disabled={loading || !!pending} onClick={event=>ask(app,'reject',event.currentTarget)}>Reject</button>
+            <button type="button" className="bank-primary" disabled={loading || !!pending} onClick={event=>ask(app,'approve',event.currentTarget)}>Approve</button>
+            <button type="button" className="bank-secondary" disabled={loading || !!pending} onClick={event=>ask(app,'reject',event.currentTarget)}>Reject</button>
           </div>}
           {!operatorView && profile.developer && app.status==='Approved' && <div className="portal-actions">
-            <button type="button" disabled={loading || !!pending} onClick={event=>ask(app,canRotate(app)?'rotate':'issue',event.currentTarget)}>
+            <button type="button" className="bank-primary" disabled={loading || !!pending} onClick={event=>ask(app,canRotate(app)?'rotate':'issue',event.currentTarget)}>
               {canRotate(app)?'Rotate credential':'Issue credential'}
             </button>
-            {canRotate(app) && <button className="secondary" type="button" disabled={loading || !!pending} onClick={event=>ask(app,'revoke',event.currentTarget)}>Revoke credential</button>}
+            {canRotate(app) && <button className="bank-secondary" type="button" disabled={loading || !!pending} onClick={event=>ask(app,'revoke',event.currentTarget)}>Revoke credential</button>}
           </div>}
         </li>)}</ul>
       </section>
     </>}
-  </main>;
+  </BankShell>;
 }

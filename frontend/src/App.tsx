@@ -5,8 +5,9 @@ import {AccountForm} from './accounts/AccountForm';
 import {TransferForm} from './transfers/TransferForm';
 import {LedgerTable} from './ledger/LedgerTable';
 import {TransferTable} from './transfers/TransferTable';
-import {Activity,AccountOverview,BankIcon,SendDialog,type Dashboard,type Section,type Scenario,type TransferDetails} from './banking/CustomerViews';
-import './banking/customer.css';
+import {Activity,AccountOverview,SendDialog,type Dashboard,type Section,type Scenario,type TransferDetails} from './banking/CustomerViews';
+import {BankIcon} from './banking/BankIcon';
+import {BankShell} from './banking/BankShell';
 
 type TransferPayload = TransferDetails & {mode:'normal'|'late'|'reject'};
 type Attempt = {payload:TransferPayload; key:string};
@@ -108,22 +109,14 @@ export function App({subject,signOut,simulation=false}:{subject:string;signOut:(
   function openTransfer(){
     setAction('');setFailed('');setSendOpen(true);
   }
-  return <div className="customer-bank">
-    <aside className="bank-sidebar">
-      <a className="bank-brand" href="/" aria-label="Bank home"><span className="brand-mark"><BankIcon name="bank"/></span><span>Bank</span></a>
-      <nav aria-label={simulation?"Simulation navigation":"Bank navigation"}>
-        {!simulation&&navigation.filter(([id])=>id!=='lab').map(([id,label,icon])=><button type="button" key={id}
-          aria-current={view===id?'page':undefined} onClick={()=>go(id)}>
-          <BankIcon name={icon}/><span>{label}</span>
-        </button>)}
-        {simulation&&<a href="/" className="bank-back-link"><BankIcon name="home"/>Back to Bank</a>}
-      </nav>
-      <div className="bank-sidebar-footer">
-        <a href="/developers"><BankIcon name="code"/>Developers</a>
-        <button type="button" onClick={signOut}><BankIcon name="logout"/>Sign out</button>
-      </div>
-    </aside>
-    <main className="bank-content">
+  return <BankShell navLabel={simulation?"Simulation navigation":"Bank navigation"} signOut={signOut}
+    navigation={<>
+      {!simulation&&navigation.filter(([id])=>id!=='lab').map(([id,label,icon])=><button type="button" key={id}
+        aria-current={view===id?'page':undefined} onClick={()=>go(id)}>
+        <BankIcon name={icon}/><span>{label}</span>
+      </button>)}
+      {simulation&&<a href="/" className="bank-back-link"><BankIcon name="home"/>Back to Bank</a>}
+    </>}>
       <header className="bank-page-header">
         <h1>{navigation.find(([id])=>id===view)?.[1]}</h1>
         {view!=='lab'&&<button type="button" className="bank-primary" disabled={offline||!accounts.length} onClick={openTransfer}>
@@ -154,6 +147,5 @@ export function App({subject,signOut,simulation=false}:{subject:string;signOut:(
         busy={busy} error={failed} retry={pending.current?.payload.mode==='normal'?pending.current.payload:undefined}
         close={()=>{if(!inFlight.current)setSendOpen(false);}}
         submit={async details=>{if(await run(details,'normal'))setSendOpen(false);}}/>}
-    </main>
-  </div>;
+  </BankShell>;
 }
