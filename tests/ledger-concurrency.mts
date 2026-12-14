@@ -148,7 +148,7 @@ const merchantBefore = await account(merchantWallet, merchantNumber);
 const payerBefore = await Promise.all(payers.map(payer => account(payer.request, payer.number)));
 const intents = await pool(count, async i =>
   json<Intent>(await post(checkout, at(i) + '/api/payment-intents', {
-    amount, currency: 'EUR', bookingReference: 'ledger-' + runTag + '-' + i,
+    amount, currency: 'EUR', bookingReference: randomUUID(),
   }), 201));
 await admit('Hosted payments to one merchant', async i => {
   const payer = payers[i % payers.length];
