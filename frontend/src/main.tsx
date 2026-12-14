@@ -39,7 +39,7 @@ initializeAuth().then(authenticated=>{
   if (!authenticated) {showLogin();return;}
   if(isPayment){
     if(!validId(paymentId)){
-      root.render(<main><h1>Payment request unavailable</h1><p><a href="http://localhost:8090/payment-return">Return to Booking</a></p></main>);
+      root.render(<main><h1>Payment request unavailable</h1><p><a href="/">Back to Bank</a></p></main>);
       return;
     }
     try {sessionStorage.removeItem(paymentKey);} catch { /* In-memory route still works. */ }

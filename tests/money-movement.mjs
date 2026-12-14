@@ -5,7 +5,7 @@ import {humanSession,securedFetch} from './auth-session.mjs';
 
 const dotnet=process.env.BANK_DOTNET_URL??'http://127.0.0.1:8082';
 const rust=process.env.BANK_RUST_URL??'http://127.0.0.1:8083';
-const keycloak=process.env.BANK_TEST_KC_URL??`http://127.0.0.1:${process.env.LAB_KEYCLOAK_PORT??'8190'}`;
+const keycloak=process.env.BANK_TEST_KC_URL??`http://127.0.0.1:${process.env.BANK_KEYCLOAK_PORT??process.env.LAB_KEYCLOAK_PORT??'8191'}`;
 assert(process.env.BOOKING_CHECKOUT_SECRET,'Load the generated Booking identity .env.');
 const auth=await fetch(keycloak+'/realms/banking-lab/protocol/openid-connect/token',{
   method:'POST',body:new URLSearchParams({grant_type:'client_credentials',

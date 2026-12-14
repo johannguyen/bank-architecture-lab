@@ -1,0 +1,27 @@
+# Explicit compatibility mode for the older Booking-managed Keycloak deployment.
+# Start the shared hub separately and use this file with compose.yaml.
+x-legacy-bank-auth: &legacy-bank-auth
+  Auth__Issuer: "http://localhost:${LAB_KEYCLOAK_PORT:-8190}/realms/banking-lab"
+  Auth__MetadataAddress: "http://lab-keycloak:8080/realms/banking-lab/.well-known/openid-configuration"
+  Auth__JwksUri: "http://lab-keycloak:8080/realms/banking-lab/protocol/openid-connect/certs"
+  Auth__ServiceClientIds: "bank-integration,bank-readonly,${BANK_MERCHANT_CLIENT_IDS:-booking-checkout}"
+services:
+  identity-init:
+    profiles: [bank-local-identity-unused]
+  keycloak:
+    profiles: [bank-local-identity-unused]
+  bank:
+    environment: *legacy-bank-auth
+  bank-rust:
+    environment: *legacy-bank-auth
+  web:
+    networks:
+      api: {}
+      identity:
+        aliases: [lab-bank-gateway]
+    environment:
+      BANK_PUBLIC_IDENTITY_URL: "http://localhost:${LAB_KEYCLOAK_PORT:-8190}"
+networks:
+  identity:
+    name: architecture-identity
+    external: true

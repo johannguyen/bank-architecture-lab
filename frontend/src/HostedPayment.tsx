@@ -1,9 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from './api';
 
-const booking='http://localhost:8090/payment-return';
 type Status='AwaitingApproval'|'Pending'|'Settled'|'Rejected'|'Expired'|'Returned';
-type Payment={id:string; amount:number; currency:'EUR'; status:Status; payee:string; requiresPin?:boolean};
+type Payment={id:string; amount:number; currency:'EUR'; status:Status; payee:string; returnUrl?:string; requiresPin?:boolean};
 type Account={accountNumber:number;available:number;name:string};
 
 const labels:Record<Status,string>={
@@ -15,6 +14,17 @@ const labels:Record<Status,string>={
   Returned:'Payment returned',
 };
 const euros=(cents:number)=>new Intl.NumberFormat(undefined,{style:'currency',currency:'EUR'}).format(cents/100);
+
+// The only destination is the Bank's vetted, persisted return URL, never a request parameter.
+function merchantReturn(candidate?:string):string|null {
+  if (!candidate) return null;
+  try {
+    const target=new URL(candidate);
+    if(target.username||target.password||target.hash) return null;
+    const loopback=target.hostname==='localhost'||target.hostname==='127.0.0.1';
+    return target.protocol==='https:'||(target.protocol==='http:'&&loopback) ? candidate : null;
+  } catch { return null; }
+}
 
 export function HostedPayment({id}:{id:string}) {
   const requestPath='/api/payment-intents/'+encodeURIComponent(id);
@@ -81,6 +91,8 @@ export function HostedPayment({id}:{id:string}) {
     }
   }
 
+  const returnUrl=merchantReturn(payment?.returnUrl);
+
   return <main>
     <header><h1>Approve payment</h1></header>
     <section className="panel" aria-label="Payment details">
@@ -112,7 +124,9 @@ export function HostedPayment({id}:{id:string}) {
         </>}
       </>}
       {notice&&<p role="alert" className="error">{notice}</p>}
-      <p><a href={booking} rel="noreferrer">Return to Booking</a></p>
+      <p>{returnUrl&&payment
+        ? <a href={returnUrl} rel="noreferrer">Return to {payment.payee}</a>
+        : <a href="/">Back to Bank</a>}</p>
     </section>
   </main>;
 }

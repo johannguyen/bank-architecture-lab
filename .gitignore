@@ -7,3 +7,6 @@ obj/
 
 # Local Rust builds
 target/
+
+# Local merchant credentials exported by the sandbox registrar
+.merchant-credentials/

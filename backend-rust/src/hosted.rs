@@ -41,6 +41,7 @@ struct NewIntent {
     amount: i64,
     currency: String,
     booking_reference: Uuid,
+    return_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -97,9 +98,16 @@ async fn read(
     Ok(None)
 }
 
+async fn is_merchant(db:&Db,owner:&str) -> std::result::Result<bool,DbError> {
+    let row=db.get().await?.query("EXEC dbo.IsPaymentMerchant @P1", &[&owner])
+        .await?.into_row().await?.ok_or("Merchant lookup returned no result")?;
+    row.try_get::<bool,_>(0)?.ok_or_else(||"Merchant registration flag is null".into())
+}
+
 async fn details(State(app): State<App>, caller: Caller, Path(id): Path<Uuid>) -> Result {
     caller.require("intents:read").map_err(|_| forbidden())?;
     let human = caller.owner.starts_with("user:");
+    if !human && !is_merchant(&app.db,&caller.owner).await? { return Err(forbidden()); }
     let payload = read(&app.db, id, &caller.owner, human)
         .await?
         .ok_or_else(not_found)?;
@@ -112,7 +120,7 @@ async fn create(
     headers: HeaderMap,
     Json(data): Json<NewIntent>,
 ) -> Result {
-    if caller.owner != "service:booking-checkout" {
+    if !caller.owner.starts_with("service:") {
         return Err(forbidden());
     }
     caller.require("intents:create").map_err(|_| forbidden())?;
@@ -125,13 +133,14 @@ async fn create(
         !data.booking_reference.is_nil()
             && data.currency == "EUR"
             && (1..=100_000_000).contains(&data.amount)
+            && data.return_url.as_ref().is_none_or(|uri| uri.encode_utf16().count()<=400)
     }) else {
         return Err(IntentError(
             StatusCode::BAD_REQUEST,
-            "A booking UUID, idempotency UUID, integer cents and EUR are required.",
+            "A reference UUID, idempotency UUID, integer cents and EUR are required. Return URLs cannot exceed 400 characters.",
         ));
     };
-    let (status, id) = {
+    let (status, id, error) = {
         let mut conn = app
             .db
             .get()
@@ -139,13 +148,14 @@ async fn create(
             .map_err(|e| IntentError::from(Box::new(e) as DbError))?;
         let row = conn
             .query(
-                "EXEC dbo.CreatePaymentIntent @P1,@P2,@P3,@P4,@P5",
+                "EXEC dbo.CreatePaymentIntent @P1,@P2,@P3,@P4,@P5,@P6",
                 &[
                     &key,
                     &data.amount,
                     &data.currency,
                     &data.booking_reference,
                     &caller.owner,
+                    &data.return_url.as_deref(),
                 ],
             )
             .await
@@ -157,13 +167,11 @@ async fn create(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Payment creation returned no result.",
             ))?;
-        (row.get::<i32, _>(0), row.get::<Uuid, _>(1))
+        (row.get::<i32, _>(0), row.get::<Uuid, _>(1),row.get::<&str,_>(2).map(str::to_owned))
     };
-    if status == Some(409) {
-        return Err(IntentError(
-            StatusCode::CONFLICT,
-            "This key is bound to another payment request.",
-        ));
+    if let Some(code @ (400 | 403 | 409))=status {
+        let code=StatusCode::from_u16(code as u16).expect("known intent error status");
+        return Ok((code,Json(json!({"error":error}))).into_response());
     }
     let id = id.ok_or_else(not_found)?;
     let payload = read(&app.db, id, &caller.owner, false)
@@ -243,7 +251,7 @@ async fn decide(app: App, caller: Caller, id: Uuid, source: i64, decline: bool, 
 }
 
 fn require_checkout(caller: &Caller,scope: &str) -> std::result::Result<(),IntentError> {
-    if caller.owner!="service:booking-checkout" { return Err(forbidden()); }
+    if !caller.owner.starts_with("service:") { return Err(forbidden()); }
     caller.require(scope).map_err(|_| forbidden())
 }
 
@@ -256,6 +264,7 @@ async fn read_disposition(db:&Db,id:Uuid,owner:&str) -> std::result::Result<Opti
 
 async fn disposition(State(app):State<App>,caller:Caller,Path(id):Path<Uuid>) -> Result {
     require_checkout(&caller,"intents:read")?;
+    if !is_merchant(&app.db,&caller.owner).await? { return Err(forbidden()); }
     let row=read_disposition(&app.db,id,&caller.owner).await?.ok_or_else(not_found)?;
     Ok(([("cache-control","no-store")],Json(row)).into_response())
 }
@@ -279,6 +288,7 @@ async fn create_disposition(app:App,caller:Caller,id:Uuid,headers:HeaderMap,kind
         .ok_or(IntentError(StatusCode::BAD_REQUEST,"Use a UUID Idempotency-Key."))?;
     let (status,error)=write_disposition(&app.db,id,&caller.owner,key,kind,host).await?;
     match status {
+        403 => Err(forbidden()),
         404 => Err(not_found()),
         409 => Ok((StatusCode::CONFLICT,Json(json!({"error":error.unwrap_or_else(||"Payment disposition could not be completed.".into())}))).into_response()),
         200|202 => {

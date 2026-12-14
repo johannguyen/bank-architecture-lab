@@ -103,15 +103,14 @@ public static class BankAuthentication
             .AddPolicy(TransferRead, Require(TransferRead))
             .AddPolicy(TransferReturn, Require(TransferReturn))
             .AddPolicy(IntentRead, Require(IntentRead))
-            .AddPolicy(IntentCreate, b => b.RequireAuthenticatedUser().RequireAssertion(c =>
-                c.User.FindFirst("azp")?.Value == "booking-checkout" && ClientRoles(c.User, audience).Contains(IntentCreate)))
+            .AddPolicy(IntentCreate, Checkout(IntentCreate))
             .AddPolicy(IntentRefund, Checkout(IntentRefund))
             .AddPolicy(IntentPayout, Checkout(IntentPayout))
             .AddPolicy(IntentAuthorize, b => b.RequireAuthenticatedUser().RequireAssertion(c =>
                 c.User.FindFirst("azp")?.Value == customer && ClientRoles(c.User, audience).Contains("customer")));
 
         Action<AuthorizationPolicyBuilder> Checkout(string scope) => builder => builder.RequireAuthenticatedUser()
-            .RequireAssertion(c => c.User.FindFirst("azp")?.Value == "booking-checkout"
+            .RequireAssertion(c => c.User.FindFirst(OwnerClaim)?.Value.StartsWith("service:",StringComparison.Ordinal)==true
                 && ClientRoles(c.User, audience).Contains(scope));
 
         Action<AuthorizationPolicyBuilder> Require(string scope) => builder => builder.RequireAuthenticatedUser()

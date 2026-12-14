@@ -1,0 +1,98 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+
+function secret(name) {
+  const value = process.env[name];
+  if (!value || value.length < 20) throw new Error('Run node scripts/setup-auth.mjs; missing local ' + name);
+  return value;
+}
+function port(name, fallback) {
+  const value = process.env[name] || fallback;
+  if (!/^\d{1,5}$/.test(value) || Number(value) < 1 || Number(value) > 65535)
+    throw new Error('Invalid local ' + name);
+  return Number(value);
+}
+const ports = [port('BANK_COMPARE_PORT', '8081'), port('BANK_DOTNET_PORT', '8082'), port('BANK_RUST_PORT', '8083')];
+const configuredOrigins = (process.env.BANK_WEB_ORIGINS ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const origins = new Set(configuredOrigins.length ? [] : ports.flatMap(port => ['localhost', '127.0.0.1'].map(host => `http://${host}:${port}`)));
+for (const value of configuredOrigins) {
+  const url = new URL(value);
+  if (value !== url.origin ||
+      (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1'].includes(url.hostname))))
+    throw new Error('BANK_WEB_ORIGINS must contain exact HTTPS origins or local loopback HTTP origins.');
+  origins.add(url.origin);
+}
+const webOrigins = [...origins];
+const webRedirects = webOrigins.flatMap(origin => [origin + '/', origin + '/approve-payment']);
+const values = {
+  BANK_COMPARE_PORT: ports[0], BANK_DOTNET_PORT: ports[1], BANK_RUST_PORT: ports[2],
+  BANK_DEMO_PASSWORD: secret('BANK_DEMO_PASSWORD'), BANK_OTHER_PASSWORD: secret('BANK_OTHER_PASSWORD'),
+  BANK_SERVICE_SECRET: secret('BANK_SERVICE_SECRET'), BANK_READER_SECRET: secret('BANK_READER_SECRET'),
+};
+const expand = value => typeof value === 'string' ? value.replace(/\$\{([A-Z_]+)\}/g, (_, key) => {
+  if (!(key in values)) throw new Error('Unknown realm placeholder ' + key);
+  return String(values[key]);
+}) : Array.isArray(value) ? value.map(expand) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.entries(value).map(([key,v]) => [key,expand(v)])) : value;
+const base = expand(JSON.parse(readFileSync(new URL('./bank-lab-realm.json', import.meta.url), 'utf8')));
+const api = 'bank-api';
+const all = ['intents:create','intents:read','intents:refund','intents:payout'];
+const merchants = [
+  ['booking-checkout',secret('BOOKING_CHECKOUT_SECRET'),all],
+  ['webshop-checkout',secret('WEBSHOP_CHECKOUT_SECRET'),all.slice(0,3)],
+];
+if (merchants[0][1] === merchants[1][1]) throw new Error('Assign distinct secrets to the two merchant clients.');
+const audience = {
+  name: 'bank API audience', protocol: 'openid-connect', protocolMapper: 'oidc-audience-mapper',
+  config: { 'included.client.audience': api, 'access.token.claim': 'true', 'id.token.claim': 'false' },
+};
+const demoPassword = secret('LAB_DEMO_PASSWORD');
+const demoUser = (username, id, firstName, lastName) => ({
+  id, username, enabled: true, firstName, lastName, email: username + '@example.invalid',
+  emailVerified: true, requiredActions: [],
+  credentials: [{ type: 'password', value: demoPassword, temporary: false }],
+  clientRoles: { [api]: ['customer'] },
+});
+const users = ['user', 'host'].flatMap((prefix, p) => [1,2,3].map(index =>
+    demoUser(prefix + index, '3' + (p + 1) + '000000-0000-4000-8000-00000000000' + index, 'Demo ' + prefix, String(index))));
+users.push(demoUser('bookingapp','33000000-0000-4000-8000-000000000001','Booking','Platform'));
+users.push(demoUser('webshopapp','34000000-0000-4000-8000-000000000001','Webshop','Demo'));
+
+const final = {
+  ...base, realm: 'banking-lab',
+  displayName: 'Bank Architecture Lab',
+  roles: { client: { [api]: [...base.roles.client[api], ...all.map(name => ({ name }))] } },
+  clientScopeMappings: { [api]: [
+    { client: 'bank-web', roles: ['customer'] },
+    { client: 'bank-integration', roles: ['dashboard:read','accounts:read','accounts:write',
+                                          'transfers:create','transfers:read','transfers:return'] },
+    { client: 'bank-readonly', roles: ['accounts:read'] },
+    ...merchants.map(([client,,roles]) => ({ client, roles })),
+  ] },
+  clients: [
+    ...base.clients.map(client => ({
+      ...client,
+      fullScopeAllowed: false,
+      ...(client.clientId === 'bank-web' ? {
+        redirectUris: webRedirects, webOrigins,
+        attributes: { ...client.attributes, 'post.logout.redirect.uris': webRedirects.join('##') },
+      } : {}),
+    })),
+    ...merchants.map(([clientId, secret]) => ({
+      clientId, secret, enabled: true, protocol: 'openid-connect', clientAuthenticatorType: 'client-secret',
+      publicClient: false, standardFlowEnabled: false, directAccessGrantsEnabled: false,
+      implicitFlowEnabled: false, serviceAccountsEnabled: true, fullScopeAllowed: false,
+      protocolMappers: [audience],
+    })),
+  ],
+  users: [
+    ...base.users.map(user => user.username === 'bank-demo' ? {...user,id:'33333333-3333-4333-8333-333333333333'}
+      : user.username === 'bank-other' ? {...user,id:'44444444-4444-4444-8444-444444444444'} : user),
+    ...users,
+    ...merchants.map(([clientId,,roles]) => ({
+      username: 'service-account-' + clientId, enabled: true, serviceAccountClientId: clientId,
+      clientRoles: { [api]: roles },
+    })),
+  ],
+};
+const target = process.argv[2] || '/realm/banking-lab-realm.json';
+writeFileSync(target, JSON.stringify(final, null, 2), { mode: 0o644 });
