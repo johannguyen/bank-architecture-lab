@@ -72,6 +72,9 @@ BEGIN
  BEGIN
   BEGIN TRY
   BEGIN TRANSACTION;
+  -- Lock registration before taking application row locks; the nested registry proc
+  -- uses the same transaction lock, so approvals and competing applications serialize.
+  IF @action IN('submit','approve','register') EXEC dbo.LockLabResource 'merchant-registration';
   IF @action='submit'
   BEGIN
    IF @developer=0 BEGIN SET @code=403; SET @error=N'Developer role is required.'; END
@@ -81,7 +84,6 @@ BEGIN
    BEGIN SET @code=400; SET @error=N'Provide a name, client ID, exact return URL, and receiving account.'; END
    ELSE
    BEGIN
-    EXEC dbo.LockLabResource 'merchant-registration';
     SELECT @payee=Id FROM dbo.Accounts WHERE AccountNumber=@receivingAccount AND OwnerKey=@actor;
     IF @payee IS NULL BEGIN SET @code=400; SET @error=N'Choose a settled Bank account you own.'; END
     ELSE IF EXISTS(SELECT 1 FROM dbo.MerchantApplications WHERE OAuthClientId=@clientId)
@@ -110,7 +112,6 @@ BEGIN
     ELSE IF @state<>'Pending' BEGIN SET @code=409; SET @error=N'This application has already been reviewed.'; END
     ELSE
     BEGIN
-     EXEC dbo.LockLabResource 'merchant-registration';
      IF @action='approve' AND (NOT EXISTS(SELECT 1 FROM dbo.Accounts WHERE Id=@payee AND OwnerKey=@owner)
          OR EXISTS(SELECT 1 FROM dbo.PaymentMerchants WHERE ClientId=@clientId OR PayeeId=@payee)
          OR EXISTS(SELECT 1 FROM dbo.MerchantApplications WHERE PayeeId=@payee AND Status='Approved'))
