@@ -10,22 +10,16 @@ Requires Docker with Compose v2. SQL Server’s Linux image targets x86-64.
 On Apple Silicon, the SQL container requests amd64 emulation; if your Docker
 setup cannot run it, use an x86-64 machine.
 
-Run from the Bank repository root with Node.js 24 and Docker Compose:
+Run from the Bank repository root with Docker Compose:
 
 ```sh
-node scripts/setup-auth.mjs
 docker compose up --build -d
 docker compose logs -f bank keycloak
 ```
 
 Bank starts its own Keycloak, SQL Server, simulated rail, both Bank APIs and
 the web gateway. Booking and a shared Docker network are not required.
-The setup command generates credentials into Bank's ignored `.env` and
-leaves existing values alone. On a previously initialized SQL volume, keep
-its existing SQL passwords in `.env`; generating a password does not change
-the password inside the volume. To try fresh demo data without deleting
-the old volume, stop the old stack (without `-v`) and start under a new project
-name, for example `docker compose -p bank-fresh up --build -d`.
+The checked-in `.env` contains public demo credentials. Use them only on localhost. No setup script is needed. To keep custom credentials, put them in the ignored `.env.local` and run `docker compose --env-file .env --env-file .env.local up --build -d`. Keep the credentials that initialized any existing SQL or Keycloak volume. To start fresh without deleting data, stop the old stack (without `-v`) and use `docker compose -p bank-fresh up --build -d`.
 
 Open the same React UI in any of these modes:
 
@@ -35,8 +29,7 @@ Open the same React UI in any of these modes:
 | [localhost:8082](http://localhost:8082) | ASP.NET Core API only |
 | [localhost:8083](http://localhost:8083) | Rust/Axum API only |
 
-Choose **Sign in** as `bank-demo` with `BANK_DEMO_PASSWORD` from Bank's generated
-`.env`. The existing Alice and Bob seed accounts belong to
+Choose **Sign in** as `bank-demo` with `BANK_DEMO_PASSWORD` from Bank's `.env` (or your private override). The existing Alice and Bob seed accounts belong to
 that identity. Use `bank-other` with `BANK_OTHER_PASSWORD` to start with a
 separate account list. Enter a known account number to send to another user;
 the sender does not get access to that account's balance or unrelated transfers.

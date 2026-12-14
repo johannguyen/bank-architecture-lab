@@ -66,7 +66,7 @@ services:
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_PID: Developer
-      MSSQL_SA_PASSWORD: "${BANK_SQL_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      MSSQL_SA_PASSWORD: "${BANK_SQL_PASSWORD:?Load the repository .env or supply this variable}"
     volumes: [bank-data:/var/opt/mssql]
     healthcheck:
       test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b >/dev/null"]
@@ -81,9 +81,9 @@ services:
     depends_on:
       sql: {condition: service_healthy}
     environment:
-      SQLCMDPASSWORD: "${BANK_SQL_PASSWORD:?Run node scripts/setup-auth.mjs}"
-      BANK_APP_PASSWORD: "${BANK_APP_PASSWORD:?Run node scripts/setup-auth.mjs}"
-      RAIL_APP_PASSWORD: "${RAIL_APP_PASSWORD:?Run node scripts/setup-auth.mjs}"
+      SQLCMDPASSWORD: "${BANK_SQL_PASSWORD:?Load the repository .env or supply this variable}"
+      BANK_APP_PASSWORD: "${BANK_APP_PASSWORD:?Load the repository .env or supply this variable}"
+      RAIL_APP_PASSWORD: "${RAIL_APP_PASSWORD:?Load the repository .env or supply this variable}"
       BANK_MERCHANT_CONTROL_DB_PASSWORD: "${BANK_MERCHANT_CONTROL_DB_PASSWORD:-}"
     volumes: ["./database:/database:ro"]
     entrypoint: ["/bin/sh","/database/init.sh"]
@@ -95,7 +95,7 @@ services:
       sql-init: {condition: service_completed_successfully}
     environment:
       LabRole: Rail
-      ConnectionStrings__Lab: "Server=sql;Database=RailLab;User ID=lab_rail;Password=${RAIL_APP_PASSWORD:?Run node scripts/setup-auth.mjs};Encrypt=True;TrustServerCertificate=True"
+      ConnectionStrings__Lab: "Server=sql;Database=RailLab;User ID=lab_rail;Password=${RAIL_APP_PASSWORD:?Load the repository .env or supply this variable};Encrypt=True;TrustServerCertificate=True"
   bank:
     networks: [api, ledger, identity]
     image: banklab-app:local
@@ -106,7 +106,7 @@ services:
     environment:
       <<: *bank-auth
       RailUrl: http://rail:8080
-      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:?Run node scripts/setup-auth.mjs};Encrypt=True;TrustServerCertificate=True"
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:?Load the repository .env or supply this variable};Encrypt=True;TrustServerCertificate=True"
   worker:
     networks: [ledger]
     deploy: {replicas: 2}
@@ -118,7 +118,7 @@ services:
     environment:
       LabRole: Worker
       RailUrl: http://rail:8080
-      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:?Run node scripts/setup-auth.mjs};Encrypt=True;TrustServerCertificate=True"
+      ConnectionStrings__Lab: "Server=sql;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:?Load the repository .env or supply this variable};Encrypt=True;TrustServerCertificate=True"
   bank-rust:
     networks: [api, ledger, identity]
     build: ./backend-rust
@@ -127,7 +127,7 @@ services:
       rail: {condition: service_started}
     environment:
       <<: *bank-auth
-      BANK_SQL_CONNECTION: "Server=tcp:sql,1433;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:?Run node scripts/setup-auth.mjs};Encrypt=True;TrustServerCertificate=True"
+      BANK_SQL_CONNECTION: "Server=tcp:sql,1433;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:?Load the repository .env or supply this variable};Encrypt=True;TrustServerCertificate=True"
       BANK_RAIL_URL: http://rail:8080
   merchant-control:
     networks: [developer-edge, ledger, identity]

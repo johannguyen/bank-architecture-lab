@@ -11,7 +11,6 @@ Bank first approves the application ID, recipient account, exact return URL, and
 In the **Bank** repo, start the bank once:
 
 ```bash
-node scripts/setup-auth.mjs
 docker compose up --build -d
 ```
 
@@ -29,7 +28,7 @@ The built-in Booking and Webshop registrations start with isolated development c
 
 ## Use the issued details in Booking
 
-Copy the issued values into **Booking's own** local `.env` (do not overwrite its Booking user/identity settings), or pass that credential file explicitly as an additional Compose `--env-file`. Only the Booking backend uses the secret.
+Put the issued values in **Booking's ignored `.env.local`**, or pass the issued file as the second Compose `--env-file` after the checked-in `.env`. Never put issued credentials in the tracked `.env`. Only the Booking backend uses the secret.
 
 | Setting | Meaning |
 | --- | --- |
