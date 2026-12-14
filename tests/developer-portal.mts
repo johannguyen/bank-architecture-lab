@@ -24,6 +24,9 @@ async function login(page:Page,username:string,password:string) {
   assert.equal(response.status(),200);
   const {access_token}=await response.json();
   await page.getByRole('heading',{name:'Developer portal'}).waitFor();
+  await page.getByRole('navigation',{name:'Developer navigation'}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'Bank home'}).getAttribute('href'),'/');
+  await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);
   return access_token as string;
 }
 function request(base:string,path:string,token:string,body?:object) {
@@ -78,6 +81,8 @@ try {
     name:'Wrong recipient test',clientId:'foreign-'+randomUUID().slice(0,8)+'-checkout',returnUrl,receivingAccount:'299999999988',
   });
   assert([400,403,404,409,422].includes(foreign.status),'A developer cannot enroll someone else’s receiving account.');
+  await developerPage.setViewportSize({width:320,height:852});
+  await developerPage.waitForFunction(()=>innerWidth===320&&document.documentElement.scrollWidth<=innerWidth);
   await developerPage.getByLabel('Application name').fill('Portal integration');
   await developerPage.getByLabel('Client ID').fill(clientId);
   await developerPage.getByLabel('Receiving account number').fill(receivingAccount);
