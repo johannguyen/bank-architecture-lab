@@ -2,7 +2,8 @@ node_modules/
 dist/
 bin/
 obj/
-.env
+.env.local
+.env.*.local
 *.user
 
 # Local Rust builds
