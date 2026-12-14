@@ -77,3 +77,9 @@ button.bank-icon-button{background:#edf1f8;color:#273d65;padding:0;width:38px;mi
 @media(max-width:360px){.bank-sidebar-footer a{font-size:0}.bank-sidebar-footer a svg{width:18px;height:18px}}
 
 .bank-back-link{display:flex;align-items:center;gap:8px;padding:10px 12px;color:#e5edfc;text-decoration:none}
+
+/* A narrow viewport must not inherit the intrinsic width of the desktop grid. */
+.customer-bank{max-width:100%;min-width:0;overflow-x:clip}
+.bank-content,.bank-sidebar{min-width:0}
+@media(max-width:860px){.bank-sidebar{grid-template-columns:minmax(0,1fr) auto}}
+@media(max-width:360px){.bank-sidebar{padding-inline:12px}.bank-sidebar-footer a,.bank-sidebar-footer button{padding-inline:5px}.bank-page-header .bank-primary{padding-inline:12px;font-size:.85rem}}

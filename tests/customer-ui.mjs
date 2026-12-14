@@ -35,7 +35,10 @@ try {
   assert.equal(await page.getByRole('button',{name:'Simulate rejection',exact:true}).count(),0);
   for(const width of [320,390]){
     await page.setViewportSize({width,height:844});
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Mobile layout overflows at '+width);
+    await page.waitForFunction(
+      width => innerWidth === width && document.documentElement.scrollWidth <= width,
+      width, {timeout:3000},
+    );
   }
   await page.getByRole('button',{name:'Activity',exact:true}).click();
   await page.getByRole('heading',{name:'Activity',exact:true}).waitFor();
