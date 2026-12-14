@@ -28,8 +28,10 @@ public sealed partial class BankController : ControllerBase
     [Authorize(Policy = BankAuthentication.AccountWrite)]
     [HttpPost("accounts")]
     public async Task<IActionResult> CreateAccount([FromBody] NewAccount account, [FromServices] BankStore store,
-        CancellationToken ct)
+        [FromServices] IAuthorizationService authorization, CancellationToken ct)
     {
+        if (User.OwnerKey().StartsWith("user:", StringComparison.Ordinal) &&
+            !(await authorization.AuthorizeAsync(User, BankAuthentication.SimulationAdmin)).Succeeded) return Forbid();
         if (string.IsNullOrWhiteSpace(account.Name) || account.Name.Trim().Length > 80 ||
             account.StartingAmount is < 0 or > 100_000_000 || !LabScenarios.IsBank(account.Bank))
             return BadRequest(new { error = "Provide a name (1–80 characters), nonnegative demo balance, and Bank A or B." });
