@@ -3,7 +3,10 @@ import Keycloak from 'keycloak-js';
 type PublicAuthConfig = {url: string; realm: string};
 const defaultConfig: PublicAuthConfig = {url:'http://localhost:8191',realm:'banking-lab'};
 
-const callback = () => window.location.origin+(window.location.pathname==='/approve-payment'?'/approve-payment':'/');
+const callback = () => {
+  const path=window.location.pathname.replace(/\/$/,'');
+  return window.location.origin+(path==='/approve-payment'||path==='/developers'?path:'/');
+};
 let provider: Keycloak | undefined;
 let initialized: Promise<boolean> | undefined;
 let refresh: Promise<boolean> | undefined;

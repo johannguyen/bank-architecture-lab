@@ -6,11 +6,12 @@ let env = '';
 try { env = readFileSync(envFile, 'utf8'); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }
 
-const sqlNames = ['BANK_SQL_PASSWORD', 'BANK_APP_PASSWORD', 'RAIL_APP_PASSWORD'];
+const sqlNames = ['BANK_SQL_PASSWORD', 'BANK_APP_PASSWORD', 'RAIL_APP_PASSWORD', 'BANK_MERCHANT_CONTROL_DB_PASSWORD'];
 const names = [
   ...sqlNames, 'BANK_KEYCLOAK_ADMIN_PASSWORD', 'LAB_DEMO_PASSWORD',
   'BANK_DEMO_PASSWORD', 'BANK_OTHER_PASSWORD', 'BANK_SERVICE_SECRET',
   'BANK_READER_SECRET', 'BOOKING_CHECKOUT_SECRET', 'WEBSHOP_CHECKOUT_SECRET',
+  'BANK_DEVELOPER_PASSWORD', 'BANK_MERCHANT_OPERATOR_PASSWORD', 'BANK_MERCHANT_PROVISIONER_SECRET',
 ];
 const existing = new Set(env.split(/\r?\n/).flatMap(line => {
   const match = line.match(/^([A-Z][A-Z_0-9]*)=(.+)$/);

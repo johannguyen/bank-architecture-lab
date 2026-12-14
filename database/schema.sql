@@ -363,6 +363,10 @@ IF OBJECT_ID('dbo.PaymentMerchants','U') IS NULL BEGIN
  );
 END;
 GO
+IF COL_LENGTH('dbo.PaymentMerchants','CheckoutEnabled') IS NULL
+ ALTER TABLE dbo.PaymentMerchants ADD CheckoutEnabled bit NOT NULL
+ CONSTRAINT DF_PaymentMerchants_CheckoutEnabled DEFAULT 1;
+GO
 INSERT dbo.PaymentMerchants(ClientId,PayeeId,Label,AllowPayout)
  SELECT d.ClientId,d.PayeeId,d.Label,d.AllowPayout FROM (VALUES
  ('booking-checkout','booking-shop',N'BookingApp',1),
@@ -386,36 +390,53 @@ GO
 -- Operator onboarding only. Do not grant the bank application login EXECUTE on this procedure.
 CREATE OR ALTER PROCEDURE dbo.RegisterPaymentMerchant
  @clientId varchar(max),@payeeAccount bigint,@returnUrl nvarchar(max),
- @allowPayout bit=0,@expectedLabel nvarchar(max)=NULL,@allowLoopbackHttp bit=0
+ @allowPayout bit=0,@expectedLabel nvarchar(max)=NULL,@allowLoopbackHttp bit=0,@suppressResult bit=0
 AS
 BEGIN
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
- IF COALESCE(IS_MEMBER('db_owner'),0)<>1 AND COALESCE(IS_SRVROLEMEMBER('sysadmin'),0)<>1
+ IF USER_NAME()<>N'dbo' AND COALESCE(IS_MEMBER('db_owner'),0)<>1 AND COALESCE(IS_SRVROLEMEMBER('sysadmin'),0)<>1
   THROW 51020,'Merchant registration requires a database administrator.',1;
  IF @allowPayout IS NULL OR @clientId IS NULL OR DATALENGTH(@clientId) NOT BETWEEN 1 AND 128
   OR @clientId COLLATE Latin1_General_100_BIN2 LIKE '%[^a-zA-Z0-9_-]%'
   OR DATALENGTH(@clientId)<>DATALENGTH(RTRIM(@clientId))
   THROW 51021,'Invalid number of characters or client identifier characters.',1;
  IF @returnUrl IS NULL OR DATALENGTH(@returnUrl) NOT BETWEEN 2 AND 800
-  OR DATALENGTH(@returnUrl)<>DATALENGTH(RTRIM(@returnUrl))
-  OR @returnUrl COLLATE Latin1_General_100_BIN2 LIKE N'%[^a-zA-Z0-9._:/?&=~+%$!(),;*-]%'
-  THROW 51022,'Invalid return URI. Use an absolute ASCII URL with no user information or fragment.',1;
-
+    OR DATALENGTH(@returnUrl)<>DATALENGTH(RTRIM(@returnUrl))
+  THROW 51022,'Invalid return URI length.',1;
+ -- Validate characters numerically so ranges cannot depend on SQL LIKE or collation.
+ DECLARE @offset int=1,@point int;
+ WHILE @offset<=LEN(@returnUrl)
+ BEGIN
+  SET @point=UNICODE(SUBSTRING(@returnUrl,@offset,1));
+  IF NOT (@point BETWEEN 48 AND 57 OR @point BETWEEN 65 AND 90 OR @point BETWEEN 97 AND 122
+      OR @point IN(33,36,37,38,40,41,42,43,44,45,46,47,58,59,61,63,95,126))
+   THROW 51022,'Invalid character in merchant return URI.',1;
+  SET @offset+=1;
+ END;
  DECLARE @https bit=CASE WHEN LEFT(@returnUrl,8) COLLATE Latin1_General_100_BIN2=N'https://' THEN 1 ELSE 0 END;
  IF @https=0 AND (ISNULL(@allowLoopbackHttp,0)<>1 OR LEFT(@returnUrl,7) COLLATE Latin1_General_100_BIN2<>N'http://')
   THROW 51023,'Merchant return URIs must use HTTPS. Demo HTTP requires explicit loopback opt-in.',1;
 
  DECLARE @rest nvarchar(400)=SUBSTRING(@returnUrl,IIF(@https=1,9,8),400),
          @pathAt int,@authority nvarchar(400),@colon int,@host nvarchar(400),@portText nvarchar(400),@port int;
- SET @pathAt=CHARINDEX('/',@rest);
+ SET @pathAt=CHARINDEX(N'/',@rest COLLATE Latin1_General_100_BIN2);
  IF @pathAt<2 THROW 51022,'Return URI requires a valid host and absolute path.',1;
  SET @authority=LEFT(@rest,@pathAt-1);
- SET @colon=CHARINDEX(':',@authority);
+ SET @colon=CHARINDEX(N':',@authority COLLATE Latin1_General_100_BIN2);
  SET @host=CASE WHEN @colon>0 THEN LEFT(@authority,@colon-1) ELSE @authority END;
- IF @host=N'' OR LEN(@host)>253 OR @host COLLATE Latin1_General_100_BIN2 LIKE N'%[^a-zA-Z0-9.-]%'
-   OR @host LIKE N'.%' OR @host LIKE N'%.' OR @host LIKE N'%..%'
-   THROW 51022,'Return URI host is invalid.',1;
+ IF LEN(@host) NOT BETWEEN 1 AND 253 OR LEFT(@host,1) COLLATE Latin1_General_100_BIN2=N'.'
+    OR RIGHT(@host,1) COLLATE Latin1_General_100_BIN2=N'.'
+    OR CHARINDEX(N'..',@host COLLATE Latin1_General_100_BIN2)>0
+  THROW 51022,'Invalid merchant return host.',1;
+ SET @offset=1;
+ WHILE @offset<=LEN(@host)
+ BEGIN
+  SET @point=UNICODE(SUBSTRING(@host,@offset,1));
+  IF NOT (@point BETWEEN 48 AND 57 OR @point BETWEEN 65 AND 90 OR @point BETWEEN 97 AND 122 OR @point IN(45,46))
+   THROW 51022,'Invalid character in merchant return host.',1;
+  SET @offset+=1;
+ END;
  IF @colon>0 BEGIN
   SET @portText=SUBSTRING(@authority,@colon+1,400);
   SET @port=TRY_CONVERT(int,@portText);
@@ -458,7 +479,7 @@ BEGIN
   IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
   THROW;
  END CATCH;
- SELECT @clientId AS clientId,@payeeAccount AS payeeAccount,@label AS label,
+ IF @suppressResult=0 SELECT @clientId AS clientId,@payeeAccount AS payeeAccount,@label AS label,
   @returnUrl AS returnUrl,COALESCE(@default,@returnUrl) AS defaultReturnUrl,@allowPayout AS allowPayout;
 END;
 GO
@@ -571,6 +592,14 @@ BEGIN
  END;
  BEGIN TRY
   BEGIN TRANSACTION;
+  -- Coordinate with merchant credential revocation; an existing JWT cannot open
+  -- a new intent after disable commits. Existing intents and refunds are unaffected.
+  IF NOT EXISTS(SELECT 1 FROM dbo.PaymentMerchants WITH(HOLDLOCK) WHERE ClientId=@client AND CheckoutEnabled=1)
+  BEGIN
+   COMMIT TRANSACTION;
+   SELECT 403 AS StatusCode,@id AS Id,N'Checkout is disabled for this merchant.' AS Error;
+   RETURN;
+  END;
   SET @lock='intent-request:'+CONVERT(varchar(64),HASHBYTES('SHA2_256',CONCAT(@owner,':',CONVERT(varchar(36),@key))),2);
   EXEC dbo.LockLabResource @lock;
   SELECT @id=Id FROM dbo.PaymentIntents WITH (UPDLOCK) WHERE RequestOwner=@owner AND RequestKey=@key;

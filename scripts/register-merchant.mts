@@ -119,5 +119,3 @@ const config=[
 writeFileSync(file,config,{mode:0o600,flag:constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW});
 chmodSync(file,0o600);
 console.log('Merchant verified. Private connection details: .merchant-credentials/'+clientId+'.env');
-const allowed=(process.env.BANK_MERCHANT_CLIENT_IDS ?? 'booking-checkout,webshop-checkout').split(',').map(s=>s.trim());
-if(!allowed.includes(clientId)) console.log('Add this merchant to BANK_MERCHANT_CLIENT_IDS in Bank .env and recreate the Bank APIs before use.');

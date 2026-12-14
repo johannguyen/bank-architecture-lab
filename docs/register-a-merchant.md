@@ -1,5 +1,7 @@
 # Register Booking or another merchant
 
+For a new developer-owned application, start with the [Developer Portal](developer-portal.md). This guide covers the pre-approved Booking example and the Bank operator’s command-line workflow.
+
 **Bank is deployed once.** Booking, a webshop, and any later merchant each use the same Bank API with their own confidential OAuth client. They don't share a Docker network, a database, their customer logins, or their secrets.
 
 Bank first approves the application ID, recipient account, exact return URL, and whether the client can request payouts. It then issues the connection details to that application's operator. The API derives the receiving account from the verified client identity. A browser or merchant request cannot replace it.
@@ -50,7 +52,7 @@ node --env-file=.env scripts/register-merchant.mts \
   --allow-loopback-http
 ```
 
-For another app, provision an approved receiving account in Bank, choose a new client ID ending in `-checkout`, and use the exact callback that app serves. Add the new ID to `BANK_MERCHANT_CLIENT_IDS` in Bank's environment and recreate the two Bank API containers; the app operator configures only their own issued credential file. A useful production equivalent is an internal merchant registry backed by your identity service and reviewed by the Bank's operations team. The local registrar uses developer-only Bank admin credentials; don't expose it as a public or production onboarding API.
+For another app, provision an approved receiving account in Bank, choose a new client ID ending in `-checkout`, and use the exact callback that app serves. The app operator configures only their own issued credential file. A registered payment-only merchant does not need a Bank restart. A useful production equivalent is an internal merchant registry backed by your identity service and reviewed by the Bank's operations team. The local registrar uses developer-only Bank admin credentials; don't expose it as a public or production onboarding API.
 
 The merchant uses the credentials to obtain a short-lived access token for `bank-api` and sends it in the `Authorization: Bearer …` header:
 

@@ -42,6 +42,9 @@ struct Claims {
     sub: String,
     azp: String,
     typ: String,
+    preferred_username: Option<String>,
+    sid: Option<serde_json::Value>,
+    session_state: Option<serde_json::Value>,
     #[serde(default)]
     resource_access: HashMap<String, ResourceRoles>,
 }
@@ -79,6 +82,23 @@ fn valid_identifier(s: &str) -> bool {
         && s.len() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn merchant_scope(role: &str) -> bool {
+    matches!(role, "intents:create" | "intents:read" | "intents:refund" | "intents:payout")
+}
+
+fn machine_account(claims: &Claims, audience: &str, roles: &HashSet<String>) -> bool {
+    claims.azp != audience
+        && valid_identifier(&claims.azp)
+        && claims
+            .preferred_username
+            .as_deref()
+            .and_then(|name| name.strip_prefix("service-account-"))
+            == Some(claims.azp.as_str())
+        && claims.sid.is_none()
+        && claims.session_state.is_none()
+        && roles.iter().any(|role| merchant_scope(role))
 }
 
 impl Auth {
@@ -153,21 +173,25 @@ impl Auth {
             return Err(unauthorized());
         }
         let human = claims.azp == self.customer;
+        let mut roles = claims
+            .resource_access
+            .remove(&self.audience)
+            .map_or_else(HashSet::new, |r| r.roles);
         let owner = if human {
             format!("user:{}", claims.sub)
-        } else if self.clients.contains(&claims.azp) {
+        } else if matches!(claims.azp.as_str(), "bank-integration" | "bank-readonly") {
+            if !self.clients.contains(&claims.azp) {
+                return Err(unauthorized());
+            }
+            roles.retain(|role| !merchant_scope(role));
+            format!("service:{}", claims.azp)
+        } else if machine_account(&claims, &self.audience, &roles) {
+            roles.retain(|role| merchant_scope(role));
             format!("service:{}", claims.azp)
         } else {
             return Err(unauthorized());
         };
-        Ok(Caller {
-            owner,
-            human,
-            roles: claims
-                .resource_access
-                .remove(&self.audience)
-                .map_or_else(HashSet::new, |r| r.roles),
-        })
+        Ok(Caller { owner, human, roles })
     }
 
     async fn key(&self, kid: &str) -> Result<DecodingKey, Rejection> {
@@ -217,10 +241,17 @@ impl Auth {
 
 impl Caller {
     pub fn require(&self, permission: &str) -> Result<(), Rejection> {
-        if self
-            .roles
-            .contains(if self.human { "customer" } else { permission })
-        {
+        let role = if matches!(permission, "developer" | "merchant-operator") {
+            if !self.human {
+                return Err(Rejection(StatusCode::FORBIDDEN));
+            }
+            permission
+        } else if self.human {
+            "customer"
+        } else {
+            permission
+        };
+        if self.roles.contains(role) {
             Ok(())
         } else {
             Err(Rejection(StatusCode::FORBIDDEN))

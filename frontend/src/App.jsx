@@ -90,7 +90,7 @@ export function App({subject,signOut}){
   return <main>
     <header><span className="tag">SYSTEM DESIGN LAB</span><h1>Bank transfer console</h1>
       <p>Create test accounts and follow their simulated payments from reservation to settlement.</p>
-      <button type="button" className="secondary" onClick={signOut}>Sign out</button></header>
+      <div className="console-links"><a href="/developers">Developers</a><button type="button" className="secondary" onClick={signOut}>Sign out</button></div></header>
     {offline&&<p role="alert" className="error">API unavailable. Displayed data may be stale.</p>}
     <AccountCards dash={dash}/>
     <AccountForm {...{create,offline,busy}}/>

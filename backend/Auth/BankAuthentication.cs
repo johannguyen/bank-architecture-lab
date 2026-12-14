@@ -18,6 +18,11 @@ public static class BankAuthentication
     public const string IntentRefund = "intents:refund";
     public const string IntentPayout = "intents:payout";
     public const string IntentAuthorize = "intents:authorize";
+    public const string Developer = "developer";
+    public const string MerchantOperator = "merchant-operator";
+    private const string MerchantClaim = "bank_dynamic_merchant";
+    private static readonly HashSet<string> MerchantScopes =
+        new([IntentCreate, IntentRead, IntentRefund, IntentPayout], StringComparer.Ordinal);
     public const string OwnerClaim = "bank_owner";
 
     public static void AddBankAuthentication(this IServiceCollection services, IConfiguration config)
@@ -77,10 +82,26 @@ public static class BankAuthentication
                         return Task.CompletedTask;
                     }
                     string owner;
+                    var merchant = false;
                     if (party == customer)
                         owner = "user:" + subject;
-                    else if (party is not null && clients.Contains(party))
+                    else if (party is "bank-integration" or "bank-readonly")
+                    {
+                        if (!clients.Contains(party))
+                        {
+                            context.Fail("Legacy client not allowed.");
+                            return Task.CompletedTask;
+                        }
                         owner = "service:" + party;
+                    }
+                    else if (party is not null && party != audience && ValidIdentifier(party)
+                        && identity.FindFirst("preferred_username")?.Value == "service-account-" + party
+                        && !identity.HasClaim(c => c.Type is "sid" or "session_state")
+                        && ClientRoles(context.Principal, audience).Overlaps(MerchantScopes))
+                    {
+                        merchant = true;
+                        owner = "service:" + party;
+                    }
                     else
                     {
                         context.Fail("Client not allowed.");
@@ -88,8 +109,10 @@ public static class BankAuthentication
                     }
 
                     // Never honor a bank_owner supplied by the token itself.
-                    foreach (var existing in identity.FindAll(OwnerClaim).ToArray()) identity.RemoveClaim(existing);
+                    foreach (var existing in identity.Claims.Where(c => c.Type is OwnerClaim or MerchantClaim).ToArray())
+                        identity.RemoveClaim(existing);
                     identity.AddClaim(new Claim(OwnerClaim, owner));
+                    if (merchant) identity.AddClaim(new Claim(MerchantClaim, "true"));
                     return Task.CompletedTask;
                 }
             };
@@ -106,11 +129,16 @@ public static class BankAuthentication
             .AddPolicy(IntentCreate, Checkout(IntentCreate))
             .AddPolicy(IntentRefund, Checkout(IntentRefund))
             .AddPolicy(IntentPayout, Checkout(IntentPayout))
-            .AddPolicy(IntentAuthorize, b => b.RequireAuthenticatedUser().RequireAssertion(c =>
-                c.User.FindFirst("azp")?.Value == customer && ClientRoles(c.User, audience).Contains("customer")));
+            .AddPolicy(IntentAuthorize, HumanRole("customer"))
+            .AddPolicy(Developer, HumanRole(Developer))
+            .AddPolicy(MerchantOperator, HumanRole(MerchantOperator));
+
+        Action<AuthorizationPolicyBuilder> HumanRole(string role) => builder => builder.RequireAuthenticatedUser()
+            .RequireAssertion(c => c.User.FindFirst("azp")?.Value == customer
+                && ClientRoles(c.User, audience).Contains(role));
 
         Action<AuthorizationPolicyBuilder> Checkout(string scope) => builder => builder.RequireAuthenticatedUser()
-            .RequireAssertion(c => c.User.FindFirst(OwnerClaim)?.Value.StartsWith("service:",StringComparison.Ordinal)==true
+            .RequireAssertion(c => c.User.HasClaim(MerchantClaim, "true")
                 && ClientRoles(c.User, audience).Contains(scope));
 
         Action<AuthorizationPolicyBuilder> Require(string scope) => builder => builder.RequireAuthenticatedUser()
@@ -118,9 +146,14 @@ public static class BankAuthentication
             {
                 var p = context.User;
                 var roles = ClientRoles(p, audience);
-                return p.FindFirst("azp")?.Value == customer ? roles.Contains("customer") : roles.Contains(scope);
+                if (p.FindFirst("azp")?.Value == customer) return roles.Contains("customer");
+                return (p.HasClaim(MerchantClaim, "true") ? MerchantScopes.Contains(scope) : !MerchantScopes.Contains(scope))
+                    && roles.Contains(scope);
             });
     }
+
+    private static bool ValidIdentifier(string value) =>
+        value.Length is > 0 and <= 128 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     public static bool DemoPinsAllowed(IConfiguration config) =>
         config.GetValue<bool>("HostedPayments:DemoPinsEnabled") &&
