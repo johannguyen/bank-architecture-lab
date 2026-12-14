@@ -178,7 +178,7 @@ BEGIN
  SET NOCOUNT ON;
  SET XACT_ABORT ON;
  DECLARE @id uniqueidentifier, @replayed bit=0, @error nvarchar(160), @a varchar(16), @b varchar(16);
- DECLARE @first varchar(16), @second varchar(16), @lock nvarchar(255);
+ DECLARE @lock nvarchar(255);
  BEGIN TRY
   BEGIN TRANSACTION;
   SET @lock='request:'+CONVERT(varchar(64),HASHBYTES('SHA2_256',CONCAT(@owner,':',CONVERT(varchar(36),@key))),2);
@@ -197,11 +197,9 @@ BEGIN
     SET @error='Merchant funds are managed by the hosted settlement workflow.';
    ELSE IF @a IS NULL OR @b IS NULL OR @a=@b SET @error='Choose a source account you own and an existing recipient.';
    ELSE BEGIN
-    SELECT @first=CASE WHEN @a COLLATE Latin1_General_100_BIN2 < @b THEN @a ELSE @b END,
-           @second=CASE WHEN @a COLLATE Latin1_General_100_BIN2 < @b THEN @b ELSE @a END;
-    SET @lock='account:'+@first;
-    EXEC dbo.LockLabResource @lock;
-    SET @lock='account:'+@second;
+    -- Admission reserves only the source. Locking a shared payee here would serialize unrelated payers.
+    -- Settlement and returns still lock both accounts in canonical order when they post money.
+    SET @lock='account:'+@a;
     EXEC dbo.LockLabResource @lock;
     UPDATE dbo.Accounts SET Reserved=Reserved+@amount WHERE Id=@a AND Posted-Reserved>=@amount;
     IF @@ROWCOUNT<>1 SET @error='Insufficient available funds.';
@@ -662,7 +660,7 @@ BEGIN
    SET @status=403;
    SET @error=CASE WHEN @allowDemoPin=1 THEN 'Enter the correct demo approval PIN.' ELSE 'Demo PIN authorization is disabled in this environment.' END;
   END ELSE BEGIN
-   -- Uses the same account locks, available balance check, ledger and outbox as normal bank transfers.
+   -- Uses the same source lock, available balance check and durable outbox as normal bank transfers.
    EXEC dbo.CreateBankTransfer @key,@amount,'normal',@from,@to,@owner,
         @transferId=@transfer OUTPUT,@transferError=@error OUTPUT,@returnRows=0;
    IF @error IS NOT NULL OR @transfer IS NULL SET @status=409;
