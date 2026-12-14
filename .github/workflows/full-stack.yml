@@ -19,6 +19,7 @@ jobs:
       - run: node --env-file=.env tests/standalone-auth.mjs
       - run: node --env-file=.env tests/developer-portal.mts
       - run: node --env-file=.env tests/smoke.mjs
+      - run: node --env-file=.env tests/customer-ui.mjs
       - run: node --env-file=.env tests/hosted-checkout.mjs
       - run: node --env-file=.env tests/money-movement.mjs
       - run: node --env-file=.env tests/failover.mjs

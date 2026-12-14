@@ -1,9 +1,10 @@
 import React from "react";
 import {money} from "../format";
+import type {Dashboard} from "../banking/CustomerViews";
 
-const caption={Pending:'Pending',Settled:'Settled',Rejected:'Rejected',Returned:'Returned',RestoredUnconfirmed:'Unconfirmed · funds restored'};
+const caption:Record<string,string>={Pending:'Pending',Settled:'Settled',Rejected:'Rejected',Returned:'Returned',RestoredUnconfirmed:'Unconfirmed · funds restored'};
 
-export function TransferTable({dash,offline,sendReturn}) {
+export function TransferTable({dash,offline,sendReturn}:{dash:Dashboard|null;offline:boolean;sendReturn:(id:string)=>Promise<boolean>}) {
   return (
     <section className="panel"><h2>Transfers</h2>
       {dash?.transfers.length?<div className="scroll"><table><thead><tr><th>Reference</th><th>Route</th><th>Amount</th><th>Scenario</th><th>Interbank state</th><th>Action</th></tr></thead>

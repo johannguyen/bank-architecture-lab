@@ -39,7 +39,7 @@ export async function humanSession(origin,other=false,demoUsername){
     assert.equal(response.status(),200);
     const payload=await response.json();
     assert.match(payload.access_token,/^[\w-]+\.[\w-]+\.[\w-]+$/);
-    await page.getByRole('heading',{name:'Bank transfer console'}).waitFor();
+    await page.getByRole('navigation',{name:'Bank navigation'}).waitFor();
     return {access:payload.access_token,id:payload.id_token};
   } finally { await browser.close(); }
 }
