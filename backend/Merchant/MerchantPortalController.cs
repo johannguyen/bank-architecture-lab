@@ -118,7 +118,7 @@ public sealed class MerchantPortalController : ControllerBase
         {
             await MarkFailed(actor, lease);
             log.LogWarning("Merchant ledger registration rejected with code {Code}.", ex.Number);
-            return Conflict(new { error = "This approved client, receiving account, or return URI cannot be registered." });
+            return Conflict(new { error = ex.Number == 51022 ? ex.Message : "This approved client, receiving account, or return URI cannot be registered." });
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or SqlException or InvalidOperationException or OperationCanceledException)
         {

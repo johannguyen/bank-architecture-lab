@@ -402,24 +402,41 @@ BEGIN
   OR DATALENGTH(@clientId)<>DATALENGTH(RTRIM(@clientId))
   THROW 51021,'Invalid number of characters or client identifier characters.',1;
  IF @returnUrl IS NULL OR DATALENGTH(@returnUrl) NOT BETWEEN 2 AND 800
-  OR DATALENGTH(@returnUrl)<>DATALENGTH(RTRIM(@returnUrl))
-  OR @returnUrl COLLATE Latin1_General_100_BIN2 LIKE N'%[^a-zA-Z0-9._:/?&=~+%$!(),;*-]%'
-  THROW 51022,'Invalid return URI. Use an absolute ASCII URL with no user information or fragment.',1;
-
+    OR DATALENGTH(@returnUrl)<>DATALENGTH(RTRIM(@returnUrl))
+  THROW 51022,'Invalid return URI length.',1;
+ -- Validate characters numerically so ranges cannot depend on SQL LIKE or collation.
+ DECLARE @offset int=1,@point int;
+ WHILE @offset<=LEN(@returnUrl)
+ BEGIN
+  SET @point=UNICODE(SUBSTRING(@returnUrl,@offset,1));
+  IF NOT (@point BETWEEN 48 AND 57 OR @point BETWEEN 65 AND 90 OR @point BETWEEN 97 AND 122
+      OR @point IN(33,36,37,38,40,41,42,43,44,45,46,47,58,59,61,63,95,126))
+   THROW 51022,'Invalid character in merchant return URI.',1;
+  SET @offset+=1;
+ END;
  DECLARE @https bit=CASE WHEN LEFT(@returnUrl,8) COLLATE Latin1_General_100_BIN2=N'https://' THEN 1 ELSE 0 END;
  IF @https=0 AND (ISNULL(@allowLoopbackHttp,0)<>1 OR LEFT(@returnUrl,7) COLLATE Latin1_General_100_BIN2<>N'http://')
   THROW 51023,'Merchant return URIs must use HTTPS. Demo HTTP requires explicit loopback opt-in.',1;
 
  DECLARE @rest nvarchar(400)=SUBSTRING(@returnUrl,IIF(@https=1,9,8),400),
          @pathAt int,@authority nvarchar(400),@colon int,@host nvarchar(400),@portText nvarchar(400),@port int;
- SET @pathAt=CHARINDEX('/',@rest);
+ SET @pathAt=CHARINDEX(N'/',@rest COLLATE Latin1_General_100_BIN2);
  IF @pathAt<2 THROW 51022,'Return URI requires a valid host and absolute path.',1;
  SET @authority=LEFT(@rest,@pathAt-1);
- SET @colon=CHARINDEX(':',@authority);
+ SET @colon=CHARINDEX(N':',@authority COLLATE Latin1_General_100_BIN2);
  SET @host=CASE WHEN @colon>0 THEN LEFT(@authority,@colon-1) ELSE @authority END;
- IF @host=N'' OR LEN(@host)>253 OR @host COLLATE Latin1_General_100_BIN2 LIKE N'%[^a-zA-Z0-9.-]%'
-   OR @host LIKE N'.%' OR @host LIKE N'%.' OR @host LIKE N'%..%'
-   THROW 51022,'Return URI host is invalid.',1;
+ IF LEN(@host) NOT BETWEEN 1 AND 253 OR LEFT(@host,1) COLLATE Latin1_General_100_BIN2=N'.'
+    OR RIGHT(@host,1) COLLATE Latin1_General_100_BIN2=N'.'
+    OR CHARINDEX(N'..',@host COLLATE Latin1_General_100_BIN2)>0
+  THROW 51022,'Invalid merchant return host.',1;
+ SET @offset=1;
+ WHILE @offset<=LEN(@host)
+ BEGIN
+  SET @point=UNICODE(SUBSTRING(@host,@offset,1));
+  IF NOT (@point BETWEEN 48 AND 57 OR @point BETWEEN 65 AND 90 OR @point BETWEEN 97 AND 122 OR @point IN(45,46))
+   THROW 51022,'Invalid character in merchant return host.',1;
+  SET @offset+=1;
+ END;
  IF @colon>0 BEGIN
   SET @portText=SUBSTRING(@authority,@colon+1,400);
   SET @port=TRY_CONVERT(int,@portText);
