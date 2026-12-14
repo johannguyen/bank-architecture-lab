@@ -24,10 +24,13 @@ docker compose up --build -d
 docker compose logs -f bank
 ```
 
-If updating a Bank Lab that previously ran its own Keycloak, use
-`docker compose up --build -d --remove-orphans` in Bank to stop the old container
-without deleting its volume. The shared realm preserves the demo subject IDs;
-custom users from the old realm require an explicit account mapping.
+For the hosted checkout version on a machine that has run an earlier Bank Lab,
+stop the older Bank stack with `docker compose down` (without `-v`). In the
+updated Bank checkout, use `COMPOSE_PROJECT_NAME=bank-hosted docker compose up
+--build -d` to create fresh demo data without deleting the old volumes. Do not
+run both Bank gateways on the shared network at once: they use the same local
+ports and gateway name. The new banking realm has distinct user IDs; existing
+legacy wallets are not silently reassigned.
 
 Open the same React UI in any of these modes:
 
@@ -82,7 +85,7 @@ These are lab credentials and trust settings, not production secret handling.
 ## Identity and access
 
 - The shared Keycloak hub is available on [localhost:8190](http://localhost:8190)
-  by default. Both Bank APIs trust the `architecture-labs` realm and fetch signing
+  by default. Both Bank APIs trust the `banking-lab` realm and fetch signing
   keys over the external `architecture-identity` network at `lab-keycloak:8080`.
   If you change the hub port, set the same `LAB_KEYCLOAK_PORT` in Bank's `.env`.
   The browser learns the port at container startup, without a frontend rebuild.
@@ -216,3 +219,36 @@ this example belong to the human demo user. Do not copy real tokens into source 
 Amounts are integer euro cents. A `202` response means the transfer was
 queued locally, not that the rail settled it. Follow the `Location` header
 or use the dashboard.
+
+## Bank-hosted booking checkout
+
+Booking creates an amount-bound payment intent using the `booking-checkout`
+service client. Only that client can create or poll its intents; it cannot
+debit customer bank accounts directly. The merchant is the seeded **Booking
+Architecture Lab** settlement wallet, selected by Bank, not by the caller.
+
+Open `http://localhost:8081/approve-payment?id=<intent-id>` to sign in directly
+to the separate `banking-lab` realm. The Bank page displays the exact payee and
+EUR amount. Choose one of your funded demo accounts, then approve or decline.
+Approval reserves funds and links exactly one simulated transfer and outbox
+record atomically. The Bank page reports the payment result; **Return to Booking**
+opens the fixed `http://localhost:8090/payment-return` address, with no token,
+account number, or editable callback in the URL. Booking polls its own intent
+from its backend. There are no real payments.
+
+In the shared hub, keep **Bank** customers and the confidential
+`booking-checkout` client in the **banking-lab** realm. The client must have
+only the `bank-api` audience and the `intents:create` / `intents:read` roles.
+Brokered checkout does not require the booking customer's issuer to be trusted
+by either Bank API. Do not copy access tokens into a checkout URL.
+
+With the Booking checkout's split-realm identity hub running and Bank started,
+run the hosted checkout test with the generated sandbox secrets:
+
+```sh
+node --env-file ../booking-architecture-lab/.env tests/hosted-checkout.mjs
+```
+
+The CI integration job requires the repository variable
+`BOOKING_SHARED_IDENTITY_REF` pinned to a published Booking commit that defines
+the split-realm hub. Without a pin, CI still builds both APIs and the Bank UI.

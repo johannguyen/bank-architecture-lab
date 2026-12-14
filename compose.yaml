@@ -1,11 +1,11 @@
 name: bank-architecture-lab
 x-bank-auth: &bank-auth
-  Auth__Issuer: "http://localhost:${LAB_KEYCLOAK_PORT:-8190}/realms/architecture-labs"
-  Auth__MetadataAddress: "http://lab-keycloak:8080/realms/architecture-labs/.well-known/openid-configuration"
-  Auth__JwksUri: "http://lab-keycloak:8080/realms/architecture-labs/protocol/openid-connect/certs"
+  Auth__Issuer: "http://localhost:${LAB_KEYCLOAK_PORT:-8190}/realms/banking-lab"
+  Auth__MetadataAddress: "http://lab-keycloak:8080/realms/banking-lab/.well-known/openid-configuration"
+  Auth__JwksUri: "http://lab-keycloak:8080/realms/banking-lab/protocol/openid-connect/certs"
   Auth__Audience: bank-api
   Auth__CustomerClientId: bank-web
-  Auth__ServiceClientIds: bank-integration,bank-readonly
+  Auth__ServiceClientIds: bank-integration,bank-readonly,booking-checkout
   Auth__AllowInsecureMetadata: "true"
 
 services:
@@ -79,7 +79,10 @@ services:
       BANK_SQL_CONNECTION: "Server=tcp:sql,1433;Database=BankLab;User ID=lab_bank;Password=${BANK_APP_PASSWORD:-BankApi_Local_2026!};Encrypt=True;TrustServerCertificate=True"
       BANK_RAIL_URL: http://rail:8080
   web:
-    networks: [api]
+    networks:
+      api: {}
+      identity:
+        aliases: [lab-bank-gateway]
     build: ./frontend
     environment:
       LAB_KEYCLOAK_PORT: "${LAB_KEYCLOAK_PORT:-8190}"

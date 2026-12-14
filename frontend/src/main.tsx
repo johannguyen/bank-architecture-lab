@@ -1,6 +1,7 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {App} from './App';
+import {HostedPayment} from './HostedPayment';
 import {currentSubject,initializeAuth,login,logout,onSessionExpired} from './auth';
 import './style.css';
 
@@ -8,8 +9,23 @@ const mount=document.getElementById('root');
 if (!mount) throw new Error('Missing app mount.');
 const root=createRoot(mount);
 
+const paymentKey='bank-oidc-return-payment';
+const initialUrl=new URL(window.location.href);
+const isPaymentPath=initialUrl.pathname==='/approve-payment';
+const oauthResult=initialUrl.searchParams.has('code')||
+  new URLSearchParams(initialUrl.hash.slice(1)).has('code');
+const validId=(value:string|null):value is string =>
+  value!==null&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+let paymentId:string|null=isPaymentPath?initialUrl.searchParams.get('id'):null;
+try {
+  if(isPaymentPath&&validId(paymentId)) sessionStorage.setItem(paymentKey,paymentId);
+  else if(oauthResult) paymentId=sessionStorage.getItem(paymentKey);
+  else sessionStorage.removeItem(paymentKey);
+} catch { /* Without session storage a fresh approval link may be needed after login. */ }
+const isPayment=isPaymentPath||validId(paymentId);
+
 function showLogin(error?: string) {
-  root.render(<main><header><h1>Bank Architecture Lab</h1></header>
+  root.render(<main><header><h1>{isPayment?'Sign in to approve payment':'Bank Architecture Lab'}</h1></header>
     <section className="panel">
       {error && <p role="alert" className="error">{error}</p>}
       <button onClick={()=>void login().catch(()=>showLogin('Could not reach sign-in. Try again.'))}>Sign in</button>
@@ -21,5 +37,15 @@ root.render(<main><p role="status">Connecting to sign-in…</p></main>);
 onSessionExpired(()=>showLogin('Session expired. Sign in again.'));
 initializeAuth().then(authenticated=>{
   if (!authenticated) {showLogin();return;}
+  if(isPayment){
+    if(!validId(paymentId)){
+      root.render(<main><h1>Payment request unavailable</h1><p><a href="http://localhost:8090/payment-return">Return to Booking</a></p></main>);
+      return;
+    }
+    try {sessionStorage.removeItem(paymentKey);} catch { /* In-memory route still works. */ }
+    window.history.replaceState(null,'','/approve-payment?id='+encodeURIComponent(paymentId));
+    root.render(<HostedPayment id={paymentId}/>);
+    return;
+  }
   root.render(<App subject={currentSubject()} signOut={()=>void logout()}/>);
 }).catch(()=>showLogin('Could not reach sign-in. Try again.'));

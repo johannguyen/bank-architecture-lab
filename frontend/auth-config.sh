@@ -8,4 +8,4 @@ if [ "${#port}" -gt 5 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
     exit 1
 fi
 
-printf '{"url":"http://localhost:%s","realm":"architecture-labs"}\n' "$port" > /tmp/bank-auth-config.json
+printf '{"url":"http://localhost:%s","realm":"banking-lab"}\n' "$port" > /tmp/bank-auth-config.json

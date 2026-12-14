@@ -1,9 +1,9 @@
 import Keycloak from 'keycloak-js';
 
 type PublicAuthConfig = {url: string; realm: string};
-const defaultConfig: PublicAuthConfig = {url:'http://localhost:8190',realm:'architecture-labs'};
+const defaultConfig: PublicAuthConfig = {url:'http://localhost:8190',realm:'banking-lab'};
 
-const callback = () => `${window.location.origin}/`;
+const callback = () => window.location.origin+(window.location.pathname==='/approve-payment'?'/approve-payment':'/');
 let provider: Keycloak | undefined;
 let initialized: Promise<boolean> | undefined;
 let refresh: Promise<boolean> | undefined;
@@ -16,7 +16,7 @@ async function configure(): Promise<Keycloak> {
     if (!response.ok) throw new Error('Public sign-in settings unavailable.');
     config=await response.json() as PublicAuthConfig;
     const url=new URL(config.url);
-    if (url.protocol!=='http:' || url.hostname!=='localhost' || config.realm!=='architecture-labs') {
+    if (url.protocol!=='http:' || url.hostname!=='localhost' || config.realm!=='banking-lab') {
       throw new Error('Invalid shared identity settings.');
     }
   }

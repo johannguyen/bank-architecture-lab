@@ -133,7 +133,7 @@ IF COL_LENGTH('dbo.Accounts','OwnerKey') IS NULL BEGIN
   NOT NULL CONSTRAINT DF_Account_Owner DEFAULT 'system:unassigned';
 END;
 GO
-UPDATE dbo.Accounts SET OwnerKey='user:11111111-1111-4111-8111-111111111111'
+UPDATE dbo.Accounts SET OwnerKey='user:33333333-3333-4333-8333-333333333333'
  WHERE Id IN ('alice','bob') AND OwnerKey='system:unassigned';
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.Accounts') AND name='IX_Accounts_Owner')
  CREATE INDEX IX_Accounts_Owner ON dbo.Accounts(OwnerKey,AccountNumber);
@@ -171,7 +171,8 @@ BEGIN
 END;
 GO
 CREATE OR ALTER PROCEDURE dbo.CreateBankTransfer
- @key uniqueidentifier, @amount bigint, @mode varchar(16), @from bigint, @to bigint, @owner varchar(200)
+ @key uniqueidentifier, @amount bigint, @mode varchar(16), @from bigint, @to bigint, @owner varchar(200),
+ @transferId uniqueidentifier=NULL OUTPUT, @transferError nvarchar(160)=NULL OUTPUT, @returnRows bit=1
 AS
 BEGIN
  SET NOCOUNT ON;
@@ -216,7 +217,8 @@ BEGIN
   IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
   THROW;
  END CATCH;
- SELECT @id AS Id,@replayed AS Replayed,@error AS Error;
+ SELECT @transferId=@id,@transferError=@error;
+ IF @returnRows=1 SELECT @id AS Id,@replayed AS Replayed,@error AS Error;
 END;
 GO
 GRANT EXECUTE ON OBJECT::dbo.CreateBankTransfer TO lab_bank;
@@ -289,4 +291,132 @@ BEGIN
 END;
 GO
 GRANT EXECUTE ON OBJECT::dbo.ApplyBankRailReport TO lab_bank;
+GO
+
+-- The settlement wallet is a simulator-owned account; booking cannot choose a recipient.
+IF NOT EXISTS(SELECT 1 FROM dbo.Accounts WHERE Id='booking-shop') BEGIN
+ INSERT dbo.Accounts(Id,Posted,AccountNumber,CustomerName,BankSide,OwnerKey)
+ VALUES('booking-shop',0,299999999988,N'Booking Architecture Lab','B','system:booking-shop');
+END;
+GO
+IF OBJECT_ID('dbo.PaymentIntents','U') IS NULL BEGIN
+ CREATE TABLE dbo.PaymentIntents(
+  Id uniqueidentifier NOT NULL CONSTRAINT PK_PaymentIntents PRIMARY KEY,
+  RequestOwner varchar(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
+  RequestKey uniqueidentifier NOT NULL,
+  BookingReference uniqueidentifier NOT NULL,
+  Amount bigint NOT NULL CHECK(Amount BETWEEN 1 AND 100000000),
+  Currency char(3) NOT NULL CHECK(Currency='EUR'),
+  PayeeId varchar(16) NOT NULL REFERENCES dbo.Accounts(Id),
+  ExpiresAt datetime2 NOT NULL CONSTRAINT DF_PaymentIntent_Expires DEFAULT DATEADD(minute,10,SYSUTCDATETIME()),
+  TransferKey uniqueidentifier NOT NULL CONSTRAINT DF_PaymentIntent_TransferKey DEFAULT NEWID(),
+  PayerOwner varchar(200) COLLATE Latin1_General_100_BIN2 NULL,
+  TransferId uniqueidentifier NULL REFERENCES dbo.Transfers(Id),
+  Declined bit NOT NULL CONSTRAINT DF_PaymentIntent_Declined DEFAULT 0,
+  CONSTRAINT UQ_PaymentIntent_Request UNIQUE(RequestOwner,RequestKey),
+  CONSTRAINT CK_PaymentIntent_Payer CHECK((PayerOwner IS NULL AND TransferId IS NULL AND Declined=0)
+       OR (PayerOwner IS NOT NULL AND ((TransferId IS NOT NULL AND Declined=0) OR (TransferId IS NULL AND Declined=1))))
+ );
+ CREATE UNIQUE INDEX IX_PaymentIntent_Transfer ON dbo.PaymentIntents(TransferId) WHERE TransferId IS NOT NULL;
+END;
+GO
+CREATE OR ALTER VIEW dbo.PaymentIntentStatus AS
+ SELECT i.Id,i.RequestOwner,i.PayerOwner,i.Declined,i.TransferId,i.BookingReference,
+        i.Amount,i.Currency,i.ExpiresAt,a.CustomerName AS Payee,
+        CASE WHEN i.Declined=1 THEN 'Rejected'
+             WHEN t.State IN ('Settled','Rejected','Returned') THEN t.State
+             WHEN i.TransferId IS NOT NULL THEN 'Pending'
+             WHEN i.ExpiresAt<=SYSUTCDATETIME() THEN 'Expired'
+             ELSE 'AwaitingApproval' END AS Status
+ FROM dbo.PaymentIntents i JOIN dbo.Accounts a ON i.PayeeId=a.Id
+ LEFT JOIN dbo.Transfers t ON t.Id=i.TransferId;
+GO
+CREATE OR ALTER PROCEDURE dbo.ReadPaymentIntent @id uniqueidentifier,@owner varchar(200),@human bit AS
+BEGIN
+ SET NOCOUNT ON;
+ DECLARE @json nvarchar(max);
+ SET @json=(SELECT Id AS id,Amount AS amount,Currency AS currency,Status AS status,Payee AS payee,
+   BookingReference AS bookingReference,TransferId AS transferId,CONCAT(CONVERT(varchar(33),ExpiresAt,126),'Z') AS expiresAt
+   FROM dbo.PaymentIntentStatus WHERE Id=@id
+   AND ((@human=0 AND RequestOwner=@owner) OR (@human=1 AND (PayerOwner IS NULL OR PayerOwner=@owner)))
+   FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);
+ SELECT NULLIF(@json,'');
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.CreatePaymentIntent @key uniqueidentifier,@amount bigint,@currency char(3),
+ @booking uniqueidentifier,@owner varchar(200) AS
+BEGIN
+ SET NOCOUNT ON;
+ SET XACT_ABORT ON;
+ DECLARE @id uniqueidentifier,@state int=201,@lock nvarchar(255);
+ IF @owner<>'service:booking-checkout' THROW 51010,'Checkout client not configured.',1;
+ BEGIN TRY
+  BEGIN TRANSACTION;
+  SET @lock='intent-request:'+CONVERT(varchar(64),HASHBYTES('SHA2_256',CONCAT(@owner,':',CONVERT(varchar(36),@key))),2);
+  EXEC dbo.LockLabResource @lock;
+  SELECT @id=Id FROM dbo.PaymentIntents WITH (UPDLOCK) WHERE RequestOwner=@owner AND RequestKey=@key;
+  IF @id IS NULL BEGIN
+   SET @id=NEWID();
+   INSERT dbo.PaymentIntents(Id,RequestOwner,RequestKey,BookingReference,Amount,Currency,PayeeId)
+     VALUES(@id,@owner,@key,@booking,@amount,@currency,'booking-shop');
+  END ELSE IF EXISTS(SELECT 1 FROM dbo.PaymentIntents WHERE Id=@id
+                     AND Amount=@amount AND Currency=@currency AND BookingReference=@booking)
+   SET @state=200;
+  ELSE SET @state=409;
+  COMMIT TRANSACTION;
+ END TRY
+ BEGIN CATCH
+  IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+  THROW;
+ END CATCH;
+ SELECT @state,@id;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DecidePaymentIntent @id uniqueidentifier,@owner varchar(200),
+ @from bigint,@decline bit AS
+BEGIN
+ SET NOCOUNT ON;
+ SET XACT_ABORT ON;
+ DECLARE @payer varchar(200),@amount bigint,@to bigint,@key uniqueidentifier,@prior uniqueidentifier,
+         @until datetime2,@declined bit,@transfer uniqueidentifier,@error nvarchar(160),@status int=200,@lock nvarchar(255);
+ IF @owner NOT LIKE 'user:%' THROW 51011,'Bank customer required.',1;
+ BEGIN TRY
+  BEGIN TRANSACTION;
+  SET @lock='intent:'+LOWER(REPLACE(CONVERT(varchar(36),@id),'-',''));
+  EXEC dbo.LockLabResource @lock;
+  SELECT @payer=i.PayerOwner,@amount=i.Amount,@to=a.AccountNumber,@key=i.TransferKey,
+         @prior=i.TransferId,@until=i.ExpiresAt,@declined=i.Declined
+   FROM dbo.PaymentIntents i JOIN dbo.Accounts a ON i.PayeeId=a.Id WHERE i.Id=@id;
+  IF @amount IS NULL OR (@payer IS NOT NULL AND @payer<>@owner) SET @status=404;
+  ELSE IF @payer IS NOT NULL BEGIN
+   IF @decline<>@declined OR (@decline=0 AND NOT EXISTS(SELECT 1 FROM dbo.Transfers t
+       JOIN dbo.Accounts a ON a.Id=t.FromId WHERE t.Id=@prior AND a.AccountNumber=@from))
+   BEGIN
+    SET @status=409;
+    SET @error='Payment already has a different decision.';
+   END;
+  END ELSE IF @until<=SYSUTCDATETIME() BEGIN
+   SET @status=409;
+   SET @error='The payment request has expired.';
+  END ELSE IF @decline=1
+   UPDATE dbo.PaymentIntents SET PayerOwner=@owner,Declined=1 WHERE Id=@id;
+  ELSE BEGIN
+   -- Uses the same account locks, available balance check, ledger and outbox as normal bank transfers.
+   EXEC dbo.CreateBankTransfer @key,@amount,'normal',@from,@to,@owner,
+        @transferId=@transfer OUTPUT,@transferError=@error OUTPUT,@returnRows=0;
+   IF @error IS NOT NULL OR @transfer IS NULL SET @status=409;
+   ELSE UPDATE dbo.PaymentIntents SET PayerOwner=@owner,TransferId=@transfer WHERE Id=@id;
+  END;
+  COMMIT TRANSACTION;
+ END TRY
+ BEGIN CATCH
+  IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+  THROW;
+ END CATCH;
+ SELECT @status,@error;
+END;
+GO
+GRANT EXECUTE ON OBJECT::dbo.ReadPaymentIntent TO lab_bank;
+GRANT EXECUTE ON OBJECT::dbo.CreatePaymentIntent TO lab_bank;
+GRANT EXECUTE ON OBJECT::dbo.DecidePaymentIntent TO lab_bank;
 GO

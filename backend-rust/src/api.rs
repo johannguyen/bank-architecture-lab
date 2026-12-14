@@ -80,6 +80,7 @@ pub fn router(app: App) -> Router {
         .route("/api/transfers", post(submit))
         .route("/api/transfers/{id}", get(find))
         .route("/api/transfers/{id}/return", post(return_transfer))
+        .merge(crate::hosted::routes())
         .layer(middleware::from_fn(|req, next: Next| async move {
             let mut response = next.run(req).await;
             response.headers_mut().insert(

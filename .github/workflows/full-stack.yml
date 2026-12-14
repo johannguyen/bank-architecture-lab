@@ -8,10 +8,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose build bank bank-rust web
+      - run: node --check tests/hosted-checkout.mjs
+  hosted-checkout:
+    if: vars.BOOKING_SHARED_IDENTITY_REF != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: johannguyen/booking-architecture-lab
-          ref: b7077c50da73a54849a45ab4d3429988890780a4
+          ref: ${{ vars.BOOKING_SHARED_IDENTITY_REF }}
           path: identity-hub
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -23,9 +32,9 @@ jobs:
           cd identity-hub
           node scripts/setup-auth.mjs
           docker compose -f identity.compose.yaml up -d
-      - run: docker compose config --quiet
       - run: docker compose up --build -d
       - run: node --env-file=identity-hub/.env tests/smoke.mjs
+      - run: node --env-file=identity-hub/.env tests/hosted-checkout.mjs
       - run: node tests/failover.mjs
       - if: failure()
         run: docker compose logs --no-color && (cd identity-hub && docker compose -f identity.compose.yaml logs --no-color)

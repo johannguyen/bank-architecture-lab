@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod database;
+mod hosted;
 mod model;
 
 use std::{env, time::Duration};

@@ -13,6 +13,9 @@ public static class BankAuthentication
     public const string TransferCreate = "transfers:create";
     public const string TransferRead = "transfers:read";
     public const string TransferReturn = "transfers:return";
+    public const string IntentCreate = "intents:create";
+    public const string IntentRead = "intents:read";
+    public const string IntentAuthorize = "intents:authorize";
     public const string OwnerClaim = "bank_owner";
 
     public static void AddBankAuthentication(this IServiceCollection services, IConfiguration config)
@@ -96,7 +99,12 @@ public static class BankAuthentication
             .AddPolicy(AccountWrite, Require(AccountWrite))
             .AddPolicy(TransferCreate, Require(TransferCreate))
             .AddPolicy(TransferRead, Require(TransferRead))
-            .AddPolicy(TransferReturn, Require(TransferReturn));
+            .AddPolicy(TransferReturn, Require(TransferReturn))
+            .AddPolicy(IntentRead, Require(IntentRead))
+            .AddPolicy(IntentCreate, b => b.RequireAuthenticatedUser().RequireAssertion(c =>
+                c.User.FindFirst("azp")?.Value == "booking-checkout" && ClientRoles(c.User, audience).Contains(IntentCreate)))
+            .AddPolicy(IntentAuthorize, b => b.RequireAuthenticatedUser().RequireAssertion(c =>
+                c.User.FindFirst("azp")?.Value == customer && ClientRoles(c.User, audience).Contains("customer")));
 
         Action<AuthorizationPolicyBuilder> Require(string scope) => builder => builder.RequireAuthenticatedUser()
             .RequireAssertion(context =>

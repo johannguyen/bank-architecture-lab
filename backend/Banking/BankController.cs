@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 
 [ApiController]
 [Route("api")]
-public sealed class BankController : ControllerBase
+public sealed partial class BankController : ControllerBase
 {
     [Authorize(Policy = BankAuthentication.Dashboard)]
     [HttpGet("dashboard")]
