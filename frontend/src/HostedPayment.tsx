@@ -3,7 +3,7 @@ import {api} from './api';
 
 const booking='http://localhost:8090/payment-return';
 type Status='AwaitingApproval'|'Pending'|'Settled'|'Rejected'|'Expired'|'Returned';
-type Payment={id:string; amount:number; currency:'EUR'; status:Status; payee:string};
+type Payment={id:string; amount:number; currency:'EUR'; status:Status; payee:string; requiresPin?:boolean};
 type Account={accountNumber:number;available:number;name:string};
 
 const labels:Record<Status,string>={
@@ -21,6 +21,7 @@ export function HostedPayment({id}:{id:string}) {
   const [payment,setPayment]=useState<Payment|null>(null);
   const [accounts,setAccounts]=useState<Account[]>([]);
   const [source,setSource]=useState('');
+  const [pin,setPin]=useState('');
   const [notice,setNotice]=useState('');
   const [busy,setBusy]=useState(false);
   const submitting=useRef(false);
@@ -59,7 +60,8 @@ export function HostedPayment({id}:{id:string}) {
   },[requestPath]);
 
   async function decide(decline:boolean){
-    if (!payment || payment.status!=='AwaitingApproval' || submitting.current || (!decline&&!source)) return;
+    if (!payment || payment.status!=='AwaitingApproval' || submitting.current ||
+       (!decline&&(!source||(payment.requiresPin&&!/^[0-9]{4}$/.test(pin))))) return;
     submitting.current=true;
     setBusy(true);
     setNotice('');
@@ -67,13 +69,14 @@ export function HostedPayment({id}:{id:string}) {
       const result=await api(requestPath+(decline?'/decline':'/authorize'),{
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(decline?{}:{fromAccount:Number(source)}),
+        body:JSON.stringify(decline?{}:{fromAccount:Number(source),...(payment.requiresPin?{pin}:{})}),
       }) as Payment;
       setPayment(result);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'The bank could not record the decision.');
     } finally {
       submitting.current=false;
+      setPin('');
       setBusy(false);
     }
   }
@@ -96,8 +99,12 @@ export function HostedPayment({id}:{id:string}) {
                 </option>)}
               </select>
             </label>
+            {payment.requiresPin&&<label>Demo approval PIN
+              <input type="password" value={pin} onChange={event=>setPin(event.target.value)}
+                inputMode="numeric" autoComplete="off" maxLength={4} pattern="[0-9]{4}" required/>
+            </label>}
             <div className="scenarios">
-              <button type="submit" disabled={!source||busy}>Approve {euros(payment.amount)}</button>
+              <button type="submit" disabled={!source||busy||Boolean(payment.requiresPin&&!/^[0-9]{4}$/.test(pin))}>Approve {euros(payment.amount)}</button>
               <button type="button" className="secondary" disabled={busy} onClick={()=>void decide(true)}>Decline</button>
             </div>
           </form>

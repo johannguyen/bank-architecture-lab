@@ -22,7 +22,7 @@ async function waitForProvider(){
   throw Error('Keycloak did not become ready.');
 }
 
-export async function humanSession(origin,other=false){
+export async function humanSession(origin,other=false,demoUsername){
   await waitForProvider();
   const browser=await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? {
     executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
@@ -31,8 +31,8 @@ export async function humanSession(origin,other=false){
     const page=await browser.newPage();
     await page.goto(origin+'/',{waitUntil:'domcontentloaded'});
     await page.getByRole('button',{name:'Sign in',exact:true}).click();
-    await page.locator('#username').fill(other?'bank-other':'bank-demo');
-    await page.locator('#password').fill(required(other?'BANK_OTHER_PASSWORD':'BANK_DEMO_PASSWORD'));
+    await page.locator('#username').fill(demoUsername??(other?'bank-other':'bank-demo'));
+    await page.locator('#password').fill(required(demoUsername?'LAB_DEMO_PASSWORD':other?'BANK_OTHER_PASSWORD':'BANK_DEMO_PASSWORD'));
     const token=page.waitForResponse(r=>r.url().endsWith(realm+'/protocol/openid-connect/token')&&r.request().method()==='POST');
     await page.locator('#kc-login').click();
     const response=await token;

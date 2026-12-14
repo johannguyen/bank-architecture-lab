@@ -21,6 +21,7 @@ use crate::{
 pub struct App {
     pub db: Db,
     pub auth: Auth,
+    pub demo_pins_enabled: bool,
     pub rail: reqwest::Client,
     pub rail_url: String,
 }
@@ -228,6 +229,9 @@ async fn return_transfer(State(app): State<App>, caller: Caller, Path(id): Path<
     let row = sql::find(&app.db, id, &caller.owner, true)
         .await?
         .ok_or_else(missing)?;
+    if sql::is_hosted_transfer(&app.db,id).await? {
+        return Err(Error(StatusCode::CONFLICT,"Use Booking's refund flow for hosted payments."));
+    }
     match row["state"].as_str() {
         Some("Returned") => return Ok(view(row)),
         Some("Settled") => {}

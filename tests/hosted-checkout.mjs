@@ -23,7 +23,7 @@ const key=randomUUID();
 const created=await post(checkout,dotnet+base,data,key);
 assert.equal(created.status,201);
 const intent=await created.json();
-assert.equal(intent.payee,'Booking Architecture Lab');
+assert.equal(intent.payee,'BookingApp');
 assert.equal(intent.amount,250);
 assert.equal(intent.status,'AwaitingApproval');
 assert.equal((await post(checkout,rust+base,{...data,amount:251},key)).status,409);
@@ -45,7 +45,7 @@ try {
   await page.locator('#username').fill('bank-demo');
   await page.locator('#password').fill(process.env.BANK_DEMO_PASSWORD);
   await page.locator('#kc-login').click();
-  await page.getByText('Payee: Booking Architecture Lab').waitFor();
+  await page.getByText('Payee: BookingApp').waitFor();
   assert.equal(await page.getByRole('link',{name:'Return to Booking'}).getAttribute('href'),
     'http://localhost:8090/payment-return');
   await page.getByRole('combobox',{name:'From account'}).selectOption('100000000001');

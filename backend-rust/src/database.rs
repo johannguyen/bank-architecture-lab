@@ -171,3 +171,11 @@ pub async fn apply(db: &Db, r: RailReport) -> Result<(), DbError> {
     .await?;
     Ok(())
 }
+
+
+pub async fn is_hosted_transfer(db: &Db, id: Uuid) -> Result<bool, DbError> {
+    let mut conn=db.get().await?;
+    let row=conn.query("EXEC dbo.IsHostedPaymentTransfer @P1", &[&id])
+        .await?.into_row().await?.ok_or("Hosted transfer classification returned no row")?;
+    row.try_get::<bool,_>(0)?.ok_or_else(||"Hosted transfer classification was null".into())
+}
