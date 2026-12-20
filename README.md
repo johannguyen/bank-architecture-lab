@@ -91,11 +91,16 @@ These are lab credentials and trust settings, not production secret handling.
   spend from a human-owned wallet. The relay has no public port, cannot be
   reached on the web network, and is not a consumer of browser tokens.
 - The local Bank realm seeds `user1`–`user3`, `host1`–`host3`, `bookingapp`
-  and `webshopapp` for lab testing. Use Bank's `LAB_DEMO_PASSWORD` for these
-  Bank sign-ins; Booking has separate login credentials and tokens.
-  Startup realm import only creates a missing realm. Changing a generated
-  env value after first launch does not rotate a persisted Keycloak password
-  or client secret. Use Bank's Keycloak admin to rotate existing credentials.
+  and `webshopapp` for lab testing. In a fresh loopback-only Bank stack, sign in
+  as **`user1` / `user1`**. The other accounts still use Bank's `LAB_DEMO_PASSWORD`.
+  Booking has separate login credentials. To override `user1` on first launch,
+  set `BANK_USER1_PASSWORD` (at least 20 characters) in the ignored `.env.local`.
+  For a Bank realm you already started, the previous password stays in effect.
+  To change only this login, open [Keycloak Admin](http://localhost:8191/admin/),
+  sign in as `bank-lab-admin` with `BANK_KEYCLOAK_ADMIN_PASSWORD`, select
+  **banking-lab → Users → user1 → Credentials → Reset password**, and turn
+  **Temporary** off. Use the short password only on loopback. This preserves
+  the user ID, SQL data, and existing merchant credentials.
 - `booking-checkout` and `webshop-checkout` are separate confidential OAuth
   clients. Their client-credentials tokens target `bank-api` and only permit
   their allowed payment-intent operations. Configure only the assigned
@@ -247,7 +252,7 @@ node --env-file=.env tests/hosted-checkout.mjs
 
 ## Sandbox balances, PINs, refunds and payouts
 
-The banking-lab Keycloak realm uses the generated `LAB_DEMO_PASSWORD` for the demo guest and merchant-wallet identities. The separate PIN is only for hosted approval after OIDC
+A fresh loopback-only Bank realm uses `user1` as the password for `user1` and `LAB_DEMO_PASSWORD` for the other demo guest and merchant-wallet identities. The separate PIN is only for hosted approval after OIDC
 sign-in, not a way to log in. The default local Compose stack exposes its web
 ports only on loopback. Native Bank APIs disable the demo PIN gate unless
 explicitly enabled with a loopback HTTP issuer and insecure metadata opt-in;
