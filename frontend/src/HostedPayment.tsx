@@ -1,30 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {api} from './api';
 
-type Status='AwaitingApproval'|'Pending'|'Settled'|'Rejected'|'Expired'|'Returned';
-type Payment={id:string; amount:number; currency:'EUR'; status:Status; payee:string; returnUrl?:string; requiresPin?:boolean};
-type Account={accountNumber:number;available:number;name:string};
-
-const labels:Record<Status,string>={
-  AwaitingApproval:'Awaiting your approval',
-  Pending:'Approved. Waiting for settlement.',
-  Settled:'Payment complete',
-  Rejected:'Payment declined or rejected',
-  Expired:'Payment request expired',
-  Returned:'Payment returned',
-};
-const euros=(cents:number)=>new Intl.NumberFormat(undefined,{style:'currency',currency:'EUR'}).format(cents/100);
-
-// The only destination is the Bank's vetted, persisted return URL, never a request parameter.
-function merchantReturn(candidate?:string):string|null {
-  if (!candidate) return null;
-  try {
-    const target=new URL(candidate);
-    if(target.username||target.password||target.hash) return null;
-    const loopback=target.hostname==='localhost'||target.hostname==='127.0.0.1';
-    return target.protocol==='https:'||(target.protocol==='http:'&&loopback) ? candidate : null;
-  } catch { return null; }
-}
+import {canApprove,euros,labels,merchantReturn,type Account,type Payment} from './hosted-payment/presentation';
+import {ApprovalForm} from './hosted-payment/ApprovalForm';
 
 export function HostedPayment({id}:{id:string}) {
   const requestPath='/api/payment-intents/'+encodeURIComponent(id);
@@ -71,7 +49,7 @@ export function HostedPayment({id}:{id:string}) {
 
   async function decide(decline:boolean){
     if (!payment || payment.status!=='AwaitingApproval' || submitting.current ||
-       (!decline&&(!source||(payment.requiresPin&&!/^[0-9]{4}$/.test(pin))))) return;
+       (!decline&&!canApprove(source,payment.requiresPin,pin))) return;
     submitting.current=true;
     setBusy(true);
     setNotice('');
@@ -101,27 +79,11 @@ export function HostedPayment({id}:{id:string}) {
         <h2>{euros(payment.amount)}</h2>
         <p>Payee: {payment.payee}</p>
         <p role="status">{labels[payment.status]}</p>
-        {payment.status==='AwaitingApproval'&&<>
-          <form onSubmit={event=>{event.preventDefault();void decide(false);}}>
-            <label>From account
-              <select value={source} onChange={event=>setSource(event.target.value)} required>
-                <option value="">Choose account</option>
-                {accounts.map(account=><option key={account.accountNumber} value={account.accountNumber}>
-                  {account.name} · {euros(account.available)} available
-                </option>)}
-              </select>
-            </label>
-            {payment.requiresPin&&<label>Demo approval PIN
-              <input type="password" value={pin} onChange={event=>setPin(event.target.value)}
-                inputMode="numeric" autoComplete="off" maxLength={4} pattern="[0-9]{4}" required/>
-            </label>}
-            <div className="scenarios">
-              <button type="submit" disabled={!source||busy||Boolean(payment.requiresPin&&!/^[0-9]{4}$/.test(pin))}>Approve {euros(payment.amount)}</button>
-              <button type="button" className="secondary" disabled={busy} onClick={()=>void decide(true)}>Decline</button>
-            </div>
-          </form>
-          {!accounts.length&&<p>No bank accounts are available for this sign-in.</p>}
-        </>}
+        {payment.status==='AwaitingApproval'&&<ApprovalForm
+          accounts={accounts} amount={payment.amount} requiresPin={payment.requiresPin}
+          source={source} pin={pin} busy={busy} setSource={setSource} setPin={setPin}
+          approve={()=>void decide(false)} decline={()=>void decide(true)}
+        />}
       </>}
       {notice&&<p role="alert" className="error">{notice}</p>}
       <p>{returnUrl&&payment
