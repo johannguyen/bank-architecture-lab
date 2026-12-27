@@ -14,6 +14,8 @@ jobs:
       - run: docker compose config --quiet
       - run: docker compose -f compose.yaml -f compose.shared-identity.yaml config --quiet
       - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run typecheck
+      - run: npm --prefix frontend test
       - run: cd frontend && npx playwright install --with-deps chromium
       - run: docker compose up --build -d
       - run: node --env-file=.env tests/standalone-auth.mjs
