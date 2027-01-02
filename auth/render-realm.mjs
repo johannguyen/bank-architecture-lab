@@ -1,8 +1,9 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { user1Password } from './local-demo-password.mjs';
 
 function secret(name) {
   const value = process.env[name];
-  if (!value || value.length < 20) throw new Error('Run node scripts/setup-auth.mjs; missing local ' + name);
+  if (!value || value.length < 20) throw new Error('Load the Bank lab .env; missing local ' + name);
   return value;
 }
 function port(name, fallback) {
@@ -60,6 +61,7 @@ const audience = {
   config: { 'included.client.audience': api, 'access.token.claim': 'true', 'id.token.claim': 'false' },
 };
 const demoPassword = secret('LAB_DEMO_PASSWORD');
+const firstGuestPassword = user1Password(process.env);
 const demoUser = (username, id, firstName, lastName, password = demoPassword, roles = ['customer']) => ({
   id, username, enabled: true, firstName, lastName, email: username + '@example.invalid',
   emailVerified: true, requiredActions: [],
@@ -67,13 +69,13 @@ const demoUser = (username, id, firstName, lastName, password = demoPassword, ro
   clientRoles: { [api]: roles },
 });
 const users = ['user', 'host'].flatMap((prefix, p) => [1,2,3].map(index =>
-    demoUser(prefix + index, '3' + (p + 1) + '000000-0000-4000-8000-00000000000' + index, 'Demo ' + prefix, String(index))));
+    demoUser(prefix + index, '3' + (p + 1) + '000000-0000-4000-8000-00000000000' + index, 'Demo ' + prefix, String(index), prefix === 'user' && index === 1 ? firstGuestPassword : demoPassword)));
 users.push(demoUser('bookingapp','33000000-0000-4000-8000-000000000001','Booking','Platform'));
 users.push(demoUser('webshopapp','34000000-0000-4000-8000-000000000001','Webshop','Demo'));
 const developerPassword = secret('BANK_DEVELOPER_PASSWORD');
 const operatorPassword = secret('BANK_MERCHANT_OPERATOR_PASSWORD');
 if (developerPassword === operatorPassword ||
-    [demoPassword,values.BANK_DEMO_PASSWORD,values.BANK_OTHER_PASSWORD].some(value =>
+    [demoPassword,firstGuestPassword,values.BANK_DEMO_PASSWORD,values.BANK_OTHER_PASSWORD].some(value =>
       value === developerPassword || value === operatorPassword))
   throw new Error('Assign distinct passwords to Bank portal demos.');
 users.push(demoUser('developer-demo','35000000-0000-4000-8000-000000000001','Demo','Developer',

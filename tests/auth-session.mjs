@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from '../frontend/node_modules/playwright/index.mjs';
+import {user1Password} from '../auth/local-demo-password.mjs';
 
 const keycloak=process.env.BANK_TEST_KC_URL??`http://127.0.0.1:${process.env.BANK_KEYCLOAK_PORT??process.env.LAB_KEYCLOAK_PORT??'8191'}`;
 const realm='/realms/banking-lab';
@@ -32,7 +33,7 @@ export async function humanSession(origin,other=false,demoUsername){
     await page.goto(origin+'/',{waitUntil:'domcontentloaded'});
     await page.getByRole('button',{name:'Sign in',exact:true}).click();
     await page.locator('#username').fill(demoUsername??(other?'bank-other':'bank-demo'));
-    await page.locator('#password').fill(required(demoUsername?'LAB_DEMO_PASSWORD':other?'BANK_OTHER_PASSWORD':'BANK_DEMO_PASSWORD'));
+    await page.locator('#password').fill(demoUsername==='user1' ? user1Password(process.env) : required(demoUsername?'LAB_DEMO_PASSWORD':other?'BANK_OTHER_PASSWORD':'BANK_DEMO_PASSWORD'));
     const token=page.waitForResponse(r=>r.url().endsWith(realm+'/protocol/openid-connect/token')&&r.request().method()==='POST');
     await page.locator('#kc-login').click();
     const response=await token;
